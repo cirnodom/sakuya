@@ -23,6 +23,10 @@ if [[ ${1-} == --run ]]; then
     # `ip netns` keeps the namespaces it makes there.
     mount -t tmpfs tmpfs /run
     ip link set lo up
+    # Addresses can be used at once, and nothing changes by itself later.
+    for of in all default; do
+      echo 0 >"/proc/sys/net/ipv6/conf/$of/accept_dad"
+    done
     exec setpriv --inh-caps=-all \
       --bounding-set=-net_raw,-net_bind_service "$@"
   ' bash "$@"

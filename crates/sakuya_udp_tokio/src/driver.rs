@@ -250,6 +250,10 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     /// that interface, or because the process has too many files open. This
     /// takes Linux 5.7 or `CAP_NET_RAW`, as a binding of one interface does.
     ///
+    /// It takes what arrives on every interface, those of a VRF included: Linux
+    /// would keep these from one socket for all of them, unless
+    /// `net.ipv4.udp_l3mdev_accept` is set.
+    ///
     /// An interface that comes later gets its socket when any wait or call on
     /// a binding or link of this driver takes in that it is there. What arrives
     /// there before is lost, and the system may answer it with an ICMP error.
@@ -266,6 +270,12 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     /// of those for the interfaces there are cannot be opened; the one for an
     /// interface that comes later is opened by the first send that needs it,
     /// with the same limit on low ports.
+    ///
+    /// # Binding a port again
+    ///
+    /// The port is free again once a binding and all its links are dropped, or
+    /// a moment later where another thread is taking in a change of the network
+    /// just then.
     ///
     /// # Panics
     ///

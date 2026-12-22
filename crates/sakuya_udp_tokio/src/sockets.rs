@@ -126,6 +126,22 @@ pub(crate) struct Sockets {
     runtime: Handle,
 }
 
+/// The socket of an interface.
+enum Obtained {
+    /// It was open.
+    Open(Arc<Socket>),
+    /// It has just been opened, and is not read yet.
+    New(Arc<Socket>),
+}
+
+/// What became of the interfaces without a socket.
+#[derive(Default)]
+pub(crate) struct Reopened {
+    pub(crate) sockets: Vec<Arc<Socket>>,
+    /// Whether an interface is still without one.
+    pub(crate) missing: bool,
+}
+
 enum Layout {
     /// One socket receives and sends everything.
     One(Arc<Socket>),
@@ -260,16 +276,31 @@ impl Sockets {
     }
 
     /// Opens a socket on each of `interfaces` that has none, in a binding with
-    /// one on each. Whether an interface is still without one.
-    pub(crate) fn open_missing(&self, interfaces: &[InterfaceIndex]) -> bool {
+    /// one on each. The caller gives those it opened to
+    /// [`start_reading`](Self::start_reading), without a lock held.
+    pub(crate) fn open_missing(&self, interfaces: &[InterfaceIndex]) -> Reopened {
+        let mut reopened = Reopened::default();
         if !matches!(self.layout, Layout::PerInterface { .. }) {
-            return false;
+            return reopened;
         }
-        let mut missing = false;
         for &interface in interfaces {
-            missing |= self.on(interface).is_err_and(|error| !sys::is_gone(&error));
+            match self.obtain(interface) {
+                Ok(Obtained::Open(_)) => {}
+                Ok(Obtained::New(socket)) => reopened.sockets.push(socket),
+                Err(error) => reopened.missing |= !sys::is_gone(&error),
+            }
         }
-        missing
+        reopened
+    }
+
+    /// Has the reader read `socket` too, which is new. It can wake the reader,
+    /// so no lock may be held.
+    pub(crate) fn start_reading(&self, socket: &Socket) {
+        if matches!(self.layout, Layout::PerInterface { .. }) && socket.wait_for_more().is_err() {
+            // The reader finds out what is wrong when it looks.
+            socket.put_back();
+            self.wake_reader();
+        }
     }
 
     /// Closes the sockets of the interfaces that `there` does not have.
@@ -279,23 +310,24 @@ impl Sockets {
 
     /// The socket of `interface`, opened if there is none.
     fn on(&self, interface: InterfaceIndex) -> io::Result<Arc<Socket>> {
-        let socket = {
-            let mut sockets = lock(&self.by_interface);
-            match sockets.entry(interface) {
-                Entry::Occupied(socket) => return Ok(Arc::clone(socket.get())),
-                Entry::Vacant(place) => {
-                    let socket = self.open_one(interface)?;
-                    Arc::clone(place.insert(socket))
-                }
+        Ok(match self.obtain(interface)? {
+            Obtained::Open(socket) => socket,
+            Obtained::New(socket) => {
+                self.start_reading(&socket);
+                socket
             }
-        };
-        // Outside the lock: it can wake the reader.
-        if matches!(self.layout, Layout::PerInterface { .. }) && socket.wait_for_more().is_err() {
-            // The reader finds out what is wrong when it looks.
-            socket.put_back();
-            self.wake_reader();
-        }
-        Ok(socket)
+        })
+    }
+
+    fn obtain(&self, interface: InterfaceIndex) -> io::Result<Obtained> {
+        let mut sockets = lock(&self.by_interface);
+        Ok(match sockets.entry(interface) {
+            Entry::Occupied(socket) => Obtained::Open(Arc::clone(socket.get())),
+            Entry::Vacant(place) => {
+                let socket = self.open_one(interface)?;
+                Obtained::New(Arc::clone(place.insert(socket)))
+            }
+        })
     }
 
     fn open_one(&self, interface: InterfaceIndex) -> io::Result<Arc<Socket>> {
@@ -322,7 +354,7 @@ impl Sockets {
     /// for it.
     pub(crate) async fn readable(&self) {
         poll_fn(|cx| {
-            self.ready.reader.register(cx.waker());
+            self.register_reader(cx.waker());
             if lock(&self.ready.queue).is_empty() {
                 Poll::Pending
             } else {
@@ -330,6 +362,12 @@ impl Sockets {
             }
         })
         .await;
+    }
+
+    /// Makes `waker` the one that [`wake_reader`](Self::wake_reader), and a
+    /// socket with something to read, wake.
+    pub(crate) fn register_reader(&self, waker: &Waker) {
+        self.ready.reader.register(waker);
     }
 
     /// Has the reader look again at what it waits for.

@@ -22,7 +22,7 @@ use sakuya_udp_tokio::{
 
 use crate::harness::{
     Host, Interface, address, bind, connect, disconnected, driver, ip, limit, named, poll_once,
-    run, settle, takes, within,
+    run, settle, sockets_on, takes, within,
 };
 
 /// Sends through `link` and checks that `through` sent it and `other` did not.
@@ -123,17 +123,6 @@ fn a_link_sends_through_its_interface_wherever_the_routes_lead() {
             }
         }
     });
-}
-
-/// How many IPv6 UDP sockets are on `port`.
-fn sockets_on(port: u16) -> usize {
-    let table = std::fs::read_to_string("/proc/thread-self/net/udp6").unwrap();
-    let port = format!(":{port:04X}");
-    table
-        .lines()
-        .filter_map(|line| line.split_whitespace().nth(1))
-        .filter(|local| local.ends_with(&port))
-        .count()
 }
 
 #[test]

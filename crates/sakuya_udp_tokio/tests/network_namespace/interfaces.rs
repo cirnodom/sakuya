@@ -15,8 +15,8 @@ use sakuya_link::{AcceptingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingD
 use sakuya_udp_tokio::{BindError, IpVersions, SendDatagramError, UdpBindingRequest};
 
 use crate::harness::{
-    Binding, Host, Interface, bind, connect, disconnected, driver, ip, poll_once, refused, run,
-    settle, takes, within,
+    Binding, Host, Interface, Setting, bind, connect, disconnected, driver, ip, poll_once, refused,
+    run, settle, sockets_on, takes, within,
 };
 
 /// `EADDRINUSE`.
@@ -94,6 +94,36 @@ fn a_new_interface_receives_once_a_wait_has_opened_its_socket() {
         let (_later, another) = guest_on("later", "second", 7);
         assert!(accepts_nothing_in(Duration::from_millis(300), accept).await);
         answers(&host, &another, 7).await;
+
+        // Nothing need be lost for that.
+        let port = host.local_address().port();
+        let sockets = sockets_on(port);
+        let mut accept = Box::pin(host.accept());
+        assert!(poll_once(accept.as_mut()).is_pending());
+        ip("link add last type dummy");
+        let _last = Interface("last");
+        assert!(accepts_nothing_in(Duration::from_millis(300), accept).await);
+        assert_eq!(sockets_on(port), sockets + 1);
+    });
+}
+
+#[test]
+#[ignore = "needs a network namespace of its own"]
+fn a_socket_that_could_not_be_opened_is_tried_again_while_nothing_changes() {
+    run(async {
+        let host = bind(&driver(), &UdpBindingRequest::host(IpVersions::Both, 0));
+        let port = host.local_address().port();
+        let open = sockets_on(port);
+        ip("link add quiet type dummy");
+        let _quiet = Interface("quiet");
+        let taken = taken_on("quiet", port);
+        // What there was to report of the interface has been by then.
+        assert!(accepts_nothing_in(Duration::from_millis(1500), host.accept()).await);
+        assert_eq!(sockets_on(port), open + 1);
+        drop(taken);
+        assert_eq!(sockets_on(port), open);
+        assert!(accepts_nothing_in(Duration::from_secs(6), host.accept()).await);
+        assert_eq!(sockets_on(port), open + 1);
     });
 }
 
@@ -155,22 +185,11 @@ fn an_interface_where_the_port_is_taken_is_done_without_and_tried_again() {
         assert!(poll_once(pin!(host.ended())).is_pending());
         assert!(poll_once(pin!(on_late.ended())).is_pending());
 
-        // While something waits to receive it is tried again by itself.
-        let mut accept = Box::pin(host.accept());
-        assert!(poll_once(accept.as_mut()).is_pending());
+        // A send tries it again.
         drop(taken);
-        assert!(accepts_nothing_in(Duration::from_secs(6), accept).await);
-        answers(&host, &guest, 6).await;
         assert!(takes(&on_late, 100).await);
-
-        // A send tries it too.
-        let another = Interface::dummy("another", &["198.51.100.5/24"]);
-        let taken = taken_on("another", port);
-        let link = connect(&host, "198.51.100.9:9").await;
-        assert!(within(link.send(&batch)).await.is_err());
-        drop(taken);
-        assert!(takes(&link, 100).await);
-        drop((lan, another));
+        answers(&host, &guest, 6).await;
+        drop(lan);
     });
 }
 
@@ -181,8 +200,7 @@ fn an_interface_that_comes_once_the_port_needs_a_privilege_is_done_without() {
         // As for a program that gives its privileges up after it has bound: the
         // tests run without the one for these ports.
         let first_free = "/proc/sys/net/ipv4/ip_unprivileged_port_start";
-        let before = std::fs::read_to_string(first_free).unwrap();
-        std::fs::write(first_free, "500").unwrap();
+        let _restored = Setting::new(first_free, "500");
         let _lan = Interface::dummy("lan", &["192.0.2.5/24"]);
         let binding = bind(&driver(), &UdpBindingRequest::host(IpVersions::Both, 500));
         std::fs::write(first_free, "1024").unwrap();
@@ -199,7 +217,6 @@ fn an_interface_that_comes_once_the_port_needs_a_privilege_is_done_without() {
         assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
         let on_lan = connect(&binding, "192.0.2.9:9").await;
         assert!(takes(&on_lan, 100).await);
-        std::fs::write(first_free, before).unwrap();
     });
 }
 
@@ -212,9 +229,8 @@ fn a_port_that_one_interface_lacks_is_refused_and_not_chosen() {
         // The system chooses the port for the first socket, on the loopback
         // interface, where both are free.
         let range = "/proc/sys/net/ipv4/ip_local_port_range";
-        let before = std::fs::read_to_string(range).unwrap();
-        std::fs::write(range, "40000 40001").unwrap();
-        let taken = taken_on("lan", 40000);
+        let _restored = Setting::new(range, "40000 40001");
+        let _taken = taken_on("lan", 40000);
         for versions in [IpVersions::V4, IpVersions::V6, IpVersions::Both] {
             for _ in 0..8 {
                 let host = bind(&driver, &UdpBindingRequest::host(versions, 0));
@@ -225,8 +241,6 @@ fn a_port_that_one_interface_lacks_is_refused_and_not_chosen() {
                 BindError::PortInUse { .. }
             ));
         }
-        drop(taken);
-        std::fs::write(range, before).unwrap();
     });
 }
 

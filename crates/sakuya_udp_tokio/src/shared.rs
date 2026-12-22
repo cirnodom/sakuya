@@ -149,10 +149,19 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         if self.end.get().is_some() {
             return;
         }
-        let interfaces = self.network.interfaces().all();
-        let missing = self.sockets.open_missing(&interfaces);
-        *lock(&self.reopen_at) = missing.then(|| self.clock.now() + REOPEN_AFTER);
-        if missing {
+        let reopened = {
+            // Held throughout, so that of two calls the one that has seen the
+            // later interfaces also sets the time last.
+            let mut reopen_at = lock(&self.reopen_at);
+            let interfaces = self.network.interfaces().all();
+            let reopened = self.sockets.open_missing(&interfaces);
+            *reopen_at = reopened.missing.then(|| self.clock.now() + REOPEN_AFTER);
+            reopened
+        };
+        for socket in &reopened.sockets {
+            self.sockets.start_reading(socket);
+        }
+        if reopened.missing {
             // It waits until then from now on.
             self.sockets.wake_reader();
         }
@@ -163,9 +172,13 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     /// woken when a time is set.
     async fn reopen(&self) -> ! {
         loop {
-            let at = poll_fn(|_| match *lock(&self.reopen_at) {
-                Some(at) => Poll::Ready(at),
-                None => Poll::Pending,
+            let at = poll_fn(|cx| {
+                // Before looking, so that a time set in between wakes it.
+                self.sockets.register_reader(cx.waker());
+                match *lock(&self.reopen_at) {
+                    Some(at) => Poll::Ready(at),
+                    None => Poll::Pending,
+                }
             });
             self.clock.sleep_until(at.await).await;
             self.open_missing();

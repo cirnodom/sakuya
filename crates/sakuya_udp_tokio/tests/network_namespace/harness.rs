@@ -112,7 +112,19 @@ pub(crate) struct Host(pub(crate) &'static str);
 impl Host {
     pub(crate) fn new(name: &'static str) -> Self {
         ip(&format!("netns add {name}"));
-        Self(name)
+        let host = Self(name);
+        // Its addresses can be used at once.
+        host.run("for f in /proc/sys/net/ipv6/conf/{all,default}/accept_dad; do echo 0 >$f; done");
+        host
+    }
+
+    /// Runs `script` with bash.
+    pub(crate) fn run(&self, script: &str) {
+        let status = Command::new("ip")
+            .args(["netns", "exec", self.0, "bash", "-ec", script])
+            .status()
+            .expect("ip runs");
+        assert!(status.success(), "{script}");
     }
 
     pub(crate) fn ip(&self, arguments: &str) {
@@ -131,15 +143,35 @@ impl Host {
     }
 }
 
-impl Host {
-    /// Runs `script` with bash.
-    pub(crate) fn run(&self, script: &str) {
-        let status = Command::new("ip")
-            .args(["netns", "exec", self.0, "bash", "-ec", script])
-            .status()
-            .expect("ip runs");
-        assert!(status.success(), "{script}");
+/// A setting of the kernel, as it was again when the test is done.
+pub(crate) struct Setting {
+    path: &'static str,
+    before: String,
+}
+
+impl Setting {
+    pub(crate) fn new(path: &'static str, value: &str) -> Self {
+        let before = std::fs::read_to_string(path).unwrap();
+        std::fs::write(path, value).unwrap();
+        Self { path, before }
     }
+}
+
+impl Drop for Setting {
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.path, &self.before);
+    }
+}
+
+/// How many UDP sockets are on `port` that take IPv6.
+pub(crate) fn sockets_on(port: u16) -> usize {
+    let table = std::fs::read_to_string("/proc/thread-self/net/udp6").unwrap();
+    let port = format!(":{port:04X}");
+    table
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .filter(|local| local.ends_with(&port))
+        .count()
 }
 
 impl Drop for Host {
