@@ -83,16 +83,19 @@ where
         .recovery
         .map(|(loss, ecn)| (&mut loss.0, ecn))
         .unzip();
+    let mut untracked = core::mem::take(batch.untracked_mut());
     let (accepted_datagrams, sent_packets) =
         batch.take_accepted_with_events(acceptance.count.get());
     let accepted = accept_records(
         &mut fields.journals.spaces,
         detections,
         ecn,
+        &mut untracked,
         accepted_datagrams,
         acceptance.at,
         fields.rejection.is_rejected(),
     );
+    *batch.untracked_mut() = untracked;
     *fields.first = DatagramAcceptance::Accepted;
     accepted.mark_numbers(&mut fields.numbers.0);
     let idle_rearm = accepted.ack_eliciting

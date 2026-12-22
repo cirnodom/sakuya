@@ -1,6 +1,7 @@
 //! Enter the packets the link accepted into the journals and loss detection.
 
 use core::{ops::Add, time::Duration};
+use std::collections::VecDeque;
 
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
@@ -9,6 +10,7 @@ use sakuya_recovery_v1::{
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState, PacketNumberSpaces},
     send_journals::SendJournals,
 };
+use sakuya_wire_v1::packet_number::PacketNumber;
 
 use crate::v1::{datagram_batch::BatchedDatagram, ecn::LinkPathEcnState};
 
@@ -31,6 +33,41 @@ impl<S> Accepted<S> {
             }
         }
     }
+}
+
+/// The application data packets a link path sent under no recovery layer, as a
+/// candidate does, the newest of them. No loss detection has them, so only an
+/// acknowledgment or the end of the link path would take their records out,
+/// and the peer decides how many there are: each PATH_CHALLENGE it sends is
+/// answered with one.
+#[derive(Debug, Default)]
+pub(in crate::v1) struct UntrackedPackets(VecDeque<PacketNumber>);
+
+impl UntrackedPackets {
+    /// How many keep their records. A validation sends its challenge three
+    /// times before it gives up, and once more so for a datagram of the full
+    /// size; the peer's own validation asks for as many answers. Twelve can
+    /// so await an acknowledgment when nothing is wrong, and the rest is
+    /// room for a peer that sends its challenges more often.
+    const LIMIT: usize = 16;
+
+    /// The link accepted `number`. The packet it leaves no room for.
+    fn accepted(&mut self, number: PacketNumber) -> Option<PacketNumber> {
+        self.0.push_back(number);
+        (self.0.len() > Self::LIMIT)
+            .then(|| self.0.pop_front())
+            .flatten()
+    }
+}
+
+/// Drop the record of `number`, unless it was settled. A probe that is lost
+/// is not sent again for that, so its sources hear nothing; a late
+/// acknowledgment finds no record.
+fn drop_record<I, J, Summary, Link>(journal: &mut J, number: PacketNumber)
+where
+    J: SendJournals<Summary, I, Link>,
+{
+    drop(journal.take_acknowledged(&(number..=number)));
 }
 
 /// Take the packet that loss detection forgets, if it does, out of the
@@ -66,6 +103,7 @@ pub(super) fn accept_records<I, J, Summary, Link, S, Ls>(
     journals: &mut PacketNumberSpaces<J>,
     mut detections: Option<&mut PacketNumberSpaces<LossDetectionState<I, S, Ls>>>,
     mut ecn: Option<&mut LinkPathEcnState<I>>,
+    untracked: &mut UntrackedPackets,
     datagrams: impl IntoIterator<Item = Flight<J::SealedPacket, S>>,
     at: I,
     zero_rtt_rejected: bool,
@@ -83,6 +121,7 @@ where
     for datagram in datagrams {
         accepted.sent = true;
         let early_rejected = zero_rtt_rejected && datagram.carries_zero_rtt();
+        let under_layer = datagram.layer().is_some();
         for (space, packet) in packets_of(datagram) {
             let journal = journals
                 .get_mut(space)
@@ -98,9 +137,10 @@ where
             if record.ecn != EcnMarking::NotEct {
                 accepted.marked.push((space, record.ecn));
             }
+            let number = record.number;
             if let Some(detection) = detections.as_mut().and_then(|spaces| spaces.get_mut(space)) {
                 detection.accept(
-                    record.number,
+                    number,
                     at,
                     record.ack_eliciting,
                     record.pmtu_probe,
@@ -112,6 +152,16 @@ where
                 let forgotten =
                     forget_excess_non_ack_eliciting(journal, detection, ecn.as_deref_mut(), space);
                 accepted.retired.extend(forgotten);
+            }
+            if space == PacketNumberSpaceKind::ApplicationData {
+                if under_layer {
+                    // the candidate became the active link path
+                    for probe in untracked.0.drain(..) {
+                        drop_record(journal, probe);
+                    }
+                } else if let Some(oldest) = untracked.accepted(number) {
+                    drop_record(journal, oldest);
+                }
             }
         }
     }
@@ -169,6 +219,7 @@ mod tests {
                 &mut journals,
                 Some(&mut detections),
                 Some(&mut ecn),
+                &mut UntrackedPackets::default(),
                 datagrams,
                 Duration::ZERO,
                 false,

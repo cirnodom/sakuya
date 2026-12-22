@@ -18,6 +18,8 @@ mod native_link;
 mod admission;
 #[path = "native_v1_migration/availability.rs"]
 mod availability;
+#[path = "native_v1_migration/candidate_records.rs"]
+mod candidate_records;
 #[path = "native_v1_migration/connection.rs"]
 mod connection;
 #[path = "native_v1_migration/ecn.rs"]

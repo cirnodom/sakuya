@@ -62,6 +62,7 @@ use super::{
     keys::{DirectionKeys, OneRttProtection, OneRttSendKeys, SingleSpaceOneRtt},
     packet_writer::{AttemptRoom, PacketStart, PacketWriter},
     recovery::{LinkPathCongestionState, driver::RecoveryLayerId},
+    sending::accepted::UntrackedPackets,
 };
 use crate::{feedback::InjectSummary, share::SoleLogicalPath, write::PaddingSummary};
 
@@ -181,6 +182,8 @@ pub struct DatagramBatch<Si, Sh, Sa, C> {
     lent: Vec<OutgoingDatagram<'static>>,
     // Empty between packets. Keep room for at most one ordinary attempt.
     attempt_room: AttemptRoom,
+    /// The packets of settled datagrams that no loss detection has.
+    untracked: UntrackedPackets,
     max_datagrams: NonZeroUsize,
 }
 
@@ -251,8 +254,15 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
             event_packets: VecDeque::new(),
             lent: Vec::new(),
             attempt_room: AttemptRoom::default(),
+            untracked: UntrackedPackets::default(),
             max_datagrams,
         }
+    }
+
+    /// The packets of settled datagrams that no loss detection has, to be put
+    /// back once more are settled.
+    pub(in crate::v1) fn untracked_mut(&mut self) -> &mut UntrackedPackets {
+        &mut self.untracked
     }
 
     /// How many datagrams the batch holds at most.

@@ -120,7 +120,7 @@
 //! dropped, with what its link still holds (RFC 9000 §10.2.2).
 
 use crate::v1::state_choices::StateHostChoices;
-mod accepted;
+pub(in crate::v1) mod accepted;
 #[doc(hidden)]
 pub mod accepted_driver;
 mod close_copies;
