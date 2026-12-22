@@ -12,27 +12,36 @@ use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
+use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
-    kind::Connection,
+    kind::{BeforeDraining, Connection, Handshake, Open},
     prelude::*,
     v1::{
-        advancing::HandshakeStart,
+        self,
+        advancing::{HandshakeStart, server_parameters},
         amplification::AddressValidation,
         application_handles::{
             connection::ConnectionHandle, established_layer::EstablishedLayerHandle,
         },
         confirmation::HandshakeConfirmation,
+        connection_ids::{
+            FirstLocalConnectionId, InitialDestinationConnectionIds, LocalConnectionIdIssuer,
+        },
         first_flight::{FirstFlight, FirstFlightReadState},
         handshake_done::ClientOnlyStart,
         new_token::ServerOnlyStart,
+        parameters::LocalTransportParameters,
         retry::ContinueOnRetry,
     },
 };
 use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_var_int::VarInt;
-use sakuya_wire_v1::{role::Role, transport_parameters::integer::InitialMaxData};
+use sakuya_wire_v1::{
+    role::Role,
+    transport_parameters::{integer::InitialMaxData, preferred_address::PreferredAddress},
+};
 
 use super::{
     ClientChoices, ClientDriver, Parts, ServerChoices, ServerDriver, common, fixtures, new_client,
@@ -63,6 +72,9 @@ pub(super) struct Options {
     /// How much the client first lets the server send on the connection;
     /// as the fixtures' parameters say when `None`.
     pub(super) client_max_data: Option<VarInt>,
+    /// A preferred address the server states although it chose a zero-length
+    /// connection ID, which a server must not do (RFC 9000 §18.2).
+    pub(super) server_preferred_address_without_id: Option<PreferredAddress>,
 }
 
 impl Default for Options {
@@ -76,6 +88,7 @@ impl Default for Options {
             server_validation: AddressValidation::NotValidated,
             preread: false,
             client_max_data: None,
+            server_preferred_address_without_id: None,
         }
     }
 }
@@ -197,6 +210,36 @@ pub(super) fn make_client(
     new_client(args, TestLink(link.clone()))
 }
 
+/// Settle the transport parameters of the server, whose connection ID is of
+/// zero length, and have them state `preferred`, which settling leaves out.
+fn state_preferred_address(server: &ServerShared, preferred: PreferredAddress) {
+    let handshake = KeyAddress::below::<BeforeDraining<ServerChoices, Parts>, _, _>(
+        (),
+        KeyAddress::below::<Open<ServerChoices, Parts>, _, _>(
+            (),
+            KeyAddress::child::<Handshake<ServerChoices, Parts>, _>(()),
+        ),
+    );
+    server
+        .borrow_mut()
+        .operate(&handshake, |view| {
+            let list_pat![local, destination] = view.into_fields::<List![
+                LocalTransportParameters<v1::Part>,
+                InitialDestinationConnectionIds,
+            ]>();
+            let mut slots = server_parameters(
+                local.configured().expect("the server has sent nothing yet"),
+                FirstLocalConnectionId::ZeroLength,
+                *destination,
+            );
+            *sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get_mut(&mut slots) =
+                Some(preferred);
+            *local = LocalTransportParameters::Sent(slots);
+        })
+        .unwrap()
+        .unwrap();
+}
+
 pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) -> Run {
     common::events::reset();
     common::reset_links();
@@ -282,7 +325,7 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                 } else {
                     FirstFlight::Datagrams(datagrams.collect())
                 };
-                let args = fixtures::args::<ServerChoices, Parts>(
+                let mut args = fixtures::args::<ServerChoices, Parts>(
                     HandshakeStart::new(server_engine(&clock), limits),
                     ServerOnlyStart::new(common::TestNewTokenIssuer),
                     options.server_validation,
@@ -292,6 +335,13 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                     &server_routing,
                     first_local(&SERVER_CID, 0x5e),
                 );
+                if options.server_preferred_address_without_id.is_some() {
+                    args.state.first_local_connection_id = FirstLocalConnectionId::ZeroLength;
+                    args.state.local_connection_id_issuer = LocalConnectionIdIssuer::new(
+                        common::TestConnectionIdIssuer::default(),
+                        None,
+                    );
+                }
                 let started = new_server(args, TestLink(run.server_link.clone()));
                 let sakuya_test_support::driving::SharedStart {
                     connection: server,
@@ -299,6 +349,9 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                 } = sakuya_test_support::driving::share(started, |driver| {
                     Rc::new(RefCell::new(driver))
                 });
+                if let Some(preferred) = options.server_preferred_address_without_id {
+                    state_preferred_address(&server, preferred);
+                }
                 server_driver = Some(driver);
                 run.server = Some(ServerEndpoint {
                     handle: ConnectionHandle::new(server.clone()),

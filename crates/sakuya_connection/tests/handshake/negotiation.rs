@@ -1,3 +1,5 @@
+use std::task::Poll;
+
 use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
@@ -17,8 +19,15 @@ use sakuya_connection::{
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
-use sakuya_wire_v1::{encryption_level::EncryptionLevel, header::VERSION, role::Role};
+use sakuya_stream_v1::connection::{AbortCause, CloseReason, ImmediateClose, LayerEnd};
+use sakuya_wire_v1::{
+    connection_id::{NonEmptyCid, StatelessResetToken},
+    encryption_level::EncryptionLevel,
+    header::VERSION,
+    role::Role,
+    transport_error::TransportErrorCode,
+    transport_parameters::preferred_address::{PreferredAddress, PreferredAddressFamilies},
+};
 
 use super::{
     ClientChoices, Parts, ServerChoices,
@@ -398,4 +407,35 @@ fn a_server_whose_issuer_gives_no_token_sends_none() {
     common::set_new_token_issuing(true);
     assert_eq!(common::new_tokens_issued(), Vec::<Bytes>::new());
     assert_eq!(common::tokens_kept(), Vec::<Bytes>::new());
+}
+
+/// A server that chose a zero-length connection ID must not state a preferred
+/// address, and its client closes with TRANSPORT_PARAMETER_ERROR (RFC 9000
+/// §18.2).
+#[test]
+fn a_client_refuses_a_preferred_address_of_a_server_without_a_connection_id() {
+    let mut reason = None;
+    handshake(
+        Options {
+            server_preferred_address_without_id: Some(PreferredAddress {
+                addresses: PreferredAddressFamilies::Ipv4("192.0.2.1:4433".parse().unwrap()),
+                connection_id: NonEmptyCid::new(cid(&[0xaa; 8])).unwrap(),
+                stateless_reset_token: StatelessResetToken::new([0xbb; 16]),
+            }),
+            ..Options::default()
+        },
+        |run| {
+            if let Poll::Ready(closed) = poll_now(run.client_handle.closed()) {
+                reason = Some(closed);
+            }
+            reason.is_some()
+        },
+    );
+    let Some(CloseReason::Local(cause)) = &reason else {
+        panic!("the client closes by itself: {reason:?}");
+    };
+    let Some(ImmediateClose::Transport(close)) = cause.immediate_close() else {
+        panic!("a transport close: {cause:?}");
+    };
+    assert_eq!(close.code, TransportErrorCode::TRANSPORT_PARAMETER_ERROR);
 }

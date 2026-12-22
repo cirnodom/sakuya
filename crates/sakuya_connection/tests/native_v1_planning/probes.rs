@@ -313,6 +313,39 @@ fn giving_up_a_size_probe_three_times_retries_its_size() {
     );
 }
 
+/// What falls due while the sending pauses after a refused size probe, here
+/// an acknowledgment and a PING asked for, waits for the pause to end and goes
+/// out then, the acknowledgment first.
+#[test]
+fn what_falls_due_in_the_pause_after_a_refused_size_probe_goes_out_when_it_ends() {
+    use common::SendOutcome::{Accept, GiveUp};
+    let mut server = before_confirmation();
+    common::plan_sends([Accept(1), GiveUp]);
+    server.confirm(ms(14));
+    assert!(server.poll(ms(14)).is_pending());
+    assert_eq!(common::take_given_up().len(), 1);
+    assert_eq!(common::take_sent().len(), 1);
+
+    // the second ack-eliciting packet makes the acknowledgment due at once
+    server.receive(ms(20), one_rtt_from_client(0, PING));
+    server.receive(ms(20), one_rtt_from_client(1, PING));
+    request_ping(&mut server);
+    for at in [20, 38] {
+        assert!(server.poll(ms(at)).is_pending());
+        assert!(common::take_sent().is_empty(), "sent at {at} ms");
+    }
+    assert!(server.poll(ms(39)).is_pending());
+    let sent = common::take_sent();
+    let first = frames(open_one_rtt(&sent[0].1, PacketNumber::new(2).unwrap()));
+    assert!(
+        first.iter().any(
+            |frame| matches!(frame, Frame::Ack(ack) if ack.largest_acknowledged().get().get() == 1)
+        ),
+        "{first:?}"
+    );
+    assert!(!ping_pending(&mut server), "the PING went out too");
+}
+
 #[test]
 fn a_link_below_the_minimum_declares_the_probe_lost_without_requesting_pto_datagrams() {
     let mut server = before_confirmation();
