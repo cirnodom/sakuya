@@ -253,7 +253,8 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
                 (peer, only)
             }
         };
-        let route = shared.network.route(peer, None, only);
+        let port = shared.sockets.bound.port();
+        let route = shared.network.route(port, peer, None, only);
         let Route { interface, source } = route.context(NoRouteSnafu { peer })?;
         // Know what the route was looked up from: the address may have only
         // just come, or have left since. One that no interface has could

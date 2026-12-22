@@ -113,11 +113,18 @@ pub enum LinkEndedError {
 ///
 /// - A link connected to belongs to the interface it was connected through:
 ///   from a binding of one address, the interface that has the address, also
-///   when the routes to the peer lead through another one, and nothing the link
-///   sends arrives then.
+///   when the routes to the peer lead through another one. Nothing the link
+///   sends arrives then, unless a route leads there through its interface too.
 /// - A link that a new peer's datagram made belongs to the interface that came
 ///   in on, if a route leads to the peer through it, and otherwise to the one
-///   the routes lead through. On a binding of one interface it is always that.
+///   the routes lead through. On a binding of one interface it is always the
+///   first. Policy rules count that go by addresses, ports or interfaces, but
+///   not those that go by a firewall mark, which is unknown here: a host that
+///   replies by marks needs a route of any metric through the interface in its
+///   main table too.
+/// - A link to an IPv6 address of this host itself, from a binding of the whole
+///   host, belongs to the interface that has the address, although what it sends
+///   does not leave the host.
 ///
 /// That is settled when the link is made. When the routes, or the interface the
 /// peer's datagrams come in on, change later while the first interface stays
@@ -587,7 +594,7 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     }
 
     /// The link to `peer` from this link's local address, on the same
-    /// socket; ready at once. An IPv4 address mapped into IPv6 is taken as
+    /// binding; ready at once. An IPv4 address mapped into IPv6 is taken as
     /// the IPv4 address it is.
     ///
     /// It is on this link's interface, except beside a link on the loopback

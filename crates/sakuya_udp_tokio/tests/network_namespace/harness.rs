@@ -163,6 +163,15 @@ impl Drop for Setting {
     }
 }
 
+/// Undoes something with `ip` and these words when the test is done.
+pub(crate) struct Undo(pub(crate) &'static str);
+
+impl Drop for Undo {
+    fn drop(&mut self) {
+        let _ = Command::new("ip").args(self.0.split_whitespace()).status();
+    }
+}
+
 /// How many UDP sockets are on `port` that take IPv6.
 pub(crate) fn sockets_on(port: u16) -> usize {
     let table = std::fs::read_to_string("/proc/thread-self/net/udp6").unwrap();

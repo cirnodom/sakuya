@@ -181,21 +181,22 @@ impl<L: NetworkListener> Network<L> {
         }
     }
 
-    /// Where the system sends datagrams for `peer`, given the local address or
-    /// the interface they are sent from.
+    /// Where the system sends datagrams from `port` to `peer`, given the local
+    /// address or the interface they are sent from.
     pub(crate) fn route(
         &self,
+        port: u16,
         peer: SocketAddr,
         source: Option<IpAddr>,
         interface: Option<InterfaceIndex>,
     ) -> io::Result<Route> {
-        self.watch.route(peer, source, interface)
+        self.watch.route(port, peer, source, interface)
     }
 
-    /// Whether a route leads to `peer` through `interface`; also `true` when
-    /// the system does not say.
-    pub(crate) fn leads(&self, peer: SocketAddr, interface: InterfaceIndex) -> bool {
-        self.watch.leads(peer, interface).unwrap_or(true)
+    /// Whether a route leads from `port` to `peer` through `interface`; also
+    /// `true` when the system does not say.
+    pub(crate) fn leads(&self, port: u16, peer: SocketAddr, interface: InterfaceIndex) -> bool {
+        self.watch.leads(port, peer, interface).unwrap_or(true)
     }
 
     /// Waits until the generation is no longer `seen`.

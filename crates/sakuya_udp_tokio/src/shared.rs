@@ -394,7 +394,8 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 .is_some_and(|facts| facts.loopback)
         };
         let interface = if loopback {
-            let route = self.network.route(peer, Some(local_ip), None);
+            let port = self.sockets.bound.port();
+            let route = self.network.route(port, peer, Some(local_ip), None);
             let route = route.context(NoRouteSnafu { peer })?;
             self.leaving(route.interface, peer)
         } else {
@@ -445,11 +446,24 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         if matches!(self.coverage.tie, Tie::Interface(..))
             || link_local(local_ip)
             || link_local(peer.ip())
-            || self.network.leads(peer, interface)
         {
             return interface;
         }
-        match self.network.route(peer, Some(local_ip), None) {
+        let port = self.sockets.bound.port();
+        let (here, own) = {
+            let interfaces = self.network.interfaces();
+            let peer = peer.ip();
+            (
+                interfaces.has(interface, peer),
+                interfaces.has_anywhere(peer),
+            )
+        };
+        // An address of this host is not reached through another interface,
+        // although a route there can match it.
+        if here || !own && self.network.leads(port, peer, interface) {
+            return interface;
+        }
+        match self.network.route(port, peer, Some(local_ip), None) {
             Ok(route) => self.leaving(route.interface, peer),
             Err(_) => interface,
         }

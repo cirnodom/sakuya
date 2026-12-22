@@ -12,7 +12,8 @@ use sakuya_link::{AcceptingLinkBinding, EcnMarking, Link, OutgoingDatagram};
 use sakuya_udp_tokio::{IpVersions, UdpBindingRequest, UdpLink};
 
 use crate::harness::{
-    Binding, Host, Interface, address, bind, disconnected, driver, ip, poll_once, run, within,
+    Binding, Host, Interface, Undo, address, bind, disconnected, driver, ip, named, poll_once, run,
+    within,
 };
 
 /// Addresses in both IP versions.
@@ -76,7 +77,16 @@ impl Networks {
 
     /// Lets the interfaces come up, with their link-local addresses.
     async fn ready(&self) {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    /// Has the router let nothing through that comes out of b from an address
+    /// of a, as many networks do.
+    fn check_sources(&self) {
+        self.router
+            .ip("rule add iif rb from 192.0.2.0/24 blackhole");
+        self.router
+            .ip("-6 rule add iif rb from 2001:db8:a::/64 blackhole");
     }
 
     /// Checks that the client gets replies at each of `at`, from a binding of
@@ -164,12 +174,27 @@ impl Client {
         binding: &Binding,
         link: Option<UdpLink<TokioClock>>,
     ) -> Option<UdpLink<TokioClock>> {
+        let link = self.ask(binding, link).await;
+        self.hears(&link).await.then_some(link)
+    }
+
+    /// Asks once. The link that received it: `link`, or the one that makes.
+    async fn ask(
+        &mut self,
+        binding: &Binding,
+        link: Option<UdpLink<TokioClock>>,
+    ) -> UdpLink<TokioClock> {
         writeln!(self.input).unwrap();
         let link = match link {
             Some(link) => link,
             None => within(binding.accept()).await.unwrap(),
         };
         assert_eq!(&within(link.recv()).await.unwrap().payload()[..], b"ping");
+        link
+    }
+
+    /// Whether the client, which has asked, gets the reply of `link`.
+    async fn hears(&mut self, link: &UdpLink<TokioClock>) -> bool {
         let reply = [OutgoingDatagram {
             payload: b"pong",
             ecn: EcnMarking::NotEct,
@@ -177,7 +202,7 @@ impl Client {
         let sent = within(link.send(&reply)).await;
         let mut heard = String::new();
         self.output.read_line(&mut heard).unwrap();
-        (sent.is_ok() && heard == "pong\n").then_some(link)
+        sent.is_ok() && heard == "pong\n"
     }
 }
 
@@ -212,6 +237,100 @@ fn a_request_is_replied_to_by_the_routes_where_its_interface_has_none() {
         networks
             .are_served(&SERVICE, "an address of an interface without a peer")
             .await;
+    });
+}
+
+#[test]
+#[ignore = "needs a network namespace of its own"]
+fn a_request_is_replied_to_by_rules_that_go_by_addresses_and_ports() {
+    run(async {
+        // The other routes lead through b, and what leaves there does not get
+        // through.
+        let networks = Networks::new();
+        default_by("b", 100);
+        networks.check_sources();
+        ip("route add default via 192.0.2.1 dev net-a table 100");
+        ip("route add default via 2001:db8:a::1 dev net-a table 100");
+        networks.ready().await;
+        for (add, undo) in [
+            (
+                "rule add ipproto udp sport 4433 lookup 100",
+                Undo("rule del ipproto udp sport 4433 lookup 100"),
+            ),
+            (
+                "-6 rule add ipproto udp sport 4433 lookup 100",
+                Undo("-6 rule del ipproto udp sport 4433 lookup 100"),
+            ),
+            (
+                "rule add from 192.0.2.5 lookup 100",
+                Undo("rule del from 192.0.2.5 lookup 100"),
+            ),
+            (
+                "-6 rule add from 2001:db8:a::5 lookup 100",
+                Undo("-6 rule del from 2001:db8:a::5 lookup 100"),
+            ),
+        ] {
+            ip(add);
+            let at = ON_A[usize::from(add.starts_with("-6"))];
+            for request in [
+                UdpBindingRequest::host(IpVersions::Both, 4433),
+                address(at, 4433),
+            ] {
+                let binding = bind(&driver(), &request);
+                let mut client = Client::new(&networks.client, at, &binding);
+                let link = client.exchange(&binding, None).await;
+                assert!(link.is_some(), "{add}: {request:?}");
+            }
+            drop(undo);
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a network namespace of its own"]
+fn a_request_from_an_address_of_this_host_is_replied_to_within_it() {
+    run(async {
+        let _lan = Interface::dummy("lan", &["192.0.2.5/24", "2001:db8:a::5/64"]);
+        let _other = Interface::dummy("other", &["198.51.100.5/24", "2001:db8:b::5/64"]);
+        service_on("lo");
+        let _undone = [
+            Undo("address del 203.0.113.1/32 dev lo"),
+            Undo("address del 2001:db8:f::1/128 dev lo"),
+        ];
+        let binding = bind(&driver(), &UdpBindingRequest::host(IpVersions::Both, 0));
+        for case in ["no other route", "a route through the interface"] {
+            for version in 0..2 {
+                let to = SocketAddr::new(
+                    ON_A[version].parse().unwrap(),
+                    binding.local_address().port(),
+                );
+                for from in [
+                    ON_A[version],
+                    ON_B[version],
+                    SERVICE[version],
+                    ["127.0.0.1", "::1"][version],
+                ] {
+                    let socket = std::net::UdpSocket::bind((from, 0)).unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(1)))
+                        .unwrap();
+                    socket.send_to(b"ping", to).unwrap();
+                    let link = within(binding.accept()).await.unwrap();
+                    let reply = [OutgoingDatagram {
+                        payload: b"pong",
+                        ecn: EcnMarking::NotEct,
+                    }];
+                    let sent = within(link.send(&reply)).await;
+                    assert!(sent.is_ok(), "{case}: {from}: {sent:?}");
+                    let heard = socket.recv(&mut [0; 8]);
+                    assert!(heard.is_ok_and(|size| size == 4), "{case}: {from}");
+                }
+            }
+            if case == "no other route" {
+                ip("route add default via 192.0.2.1 dev lan");
+                ip("route add default via 2001:db8:a::1 dev lan");
+            }
+        }
     });
 }
 
@@ -280,6 +399,15 @@ fn a_link_has_its_limit_and_its_end_from_the_interface_it_sends_through() {
             let link = client.exchange(&binding, None).await.expect(at);
             assert_eq!(link.max_datagram_size(), Ok(limit));
             links.push(link);
+
+            // A binding of one interface keeps to it, also where nothing gets to
+            // the peer that way.
+            let only = UdpBindingRequest::interface(named("net-a"), IpVersions::Both, 0);
+            let only = bind(&driver, &only);
+            let mut client = Client::new(&networks.client, at, &only);
+            let link = client.ask(&only, None).await;
+            assert_eq!(link.max_datagram_size(), Ok(limit + 100));
+            assert!(!client.hears(&link).await, "{at}");
         }
         networks.router.ip("link set ra down");
         tokio::time::sleep(Duration::from_millis(300)).await;

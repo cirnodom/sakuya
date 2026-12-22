@@ -144,20 +144,27 @@ impl NetworkWatch {
         ))
     }
 
-    /// Where the kernel sends datagrams for `peer`, given the local address
-    /// or the interface they are sent from.
+    /// Where the kernel sends datagrams from `port` to `peer`, given the local
+    /// address or the interface they are sent from.
     pub(crate) fn route(
         &self,
+        port: u16,
         peer: SocketAddr,
         source: Option<IpAddr>,
         interface: Option<InterfaceIndex>,
     ) -> io::Result<Route> {
-        lock(&self.requests).route(peer.ip(), source, interface)
+        lock(&self.requests).route(port, peer, source, interface)
     }
 
-    /// Whether a route of the kernel leads to `peer` through `interface`.
-    pub(crate) fn leads(&self, peer: SocketAddr, interface: InterfaceIndex) -> io::Result<bool> {
-        lock(&self.requests).leads(peer.ip(), interface)
+    /// Whether a route of the kernel leads from `port` to `peer` through
+    /// `interface`.
+    pub(crate) fn leads(
+        &self,
+        port: u16,
+        peer: SocketAddr,
+        interface: InterfaceIndex,
+    ) -> io::Result<bool> {
+        lock(&self.requests).leads(port, peer, interface)
     }
 }
 
@@ -189,17 +196,23 @@ impl Requests {
 
     fn route(
         &mut self,
-        peer: IpAddr,
+        port: u16,
+        peer: SocketAddr,
         source: Option<IpAddr>,
         interface: Option<InterfaceIndex>,
     ) -> io::Result<Route> {
-        let request = route_request(peer, source, interface);
+        let request = route_request(port, peer, source, interface);
         let route = self.ask_route(&request, |found| found.route(source))?;
         Ok(route?.ok_or(Errno::ENETUNREACH)?)
     }
 
-    fn leads(&mut self, peer: IpAddr, interface: InterfaceIndex) -> io::Result<bool> {
-        let mut request = route_request(peer, None, Some(interface));
+    fn leads(
+        &mut self,
+        port: u16,
+        peer: SocketAddr,
+        interface: InterfaceIndex,
+    ) -> io::Result<bool> {
+        let mut request = route_request(port, peer, None, Some(interface));
         if peer.is_ipv4() {
             // Without it, the kernel takes a peer that no route leads to for
             // one directly on the interface. IPv6 says that there is none.
@@ -255,6 +268,12 @@ const ROUTE_FLAGS: core::ops::Range<usize> = 8..12;
 /// `RTM_F_FIB_MATCH`: give the route that matches, and none if none does.
 const ROUTE_AS_CONFIGURED: u32 = 0x2000;
 
+/// `RTA_IP_PROTO`, `RTA_SPORT` and `RTA_DPORT`: what policy rules may go by
+/// besides the addresses and the interface.
+const ROUTE_PROTOCOL: u16 = 27;
+const ROUTE_SOURCE_PORT: u16 = 28;
+const ROUTE_DESTINATION_PORT: u16 = 29;
+
 /// `NLM_F_DUMP_INTR` as the 16 bits it has in a header.
 const DUMP_INTERRUPTED: u16 = 0x10;
 
@@ -303,22 +322,23 @@ fn request(kind: u16, flags: libc::c_int, sequence: u32, body: &[u8]) -> Vec<u8>
     request
 }
 
-/// The body that asks for the route to `peer`: `struct rtmsg`, with the
-/// family in byte 0 and the lengths of the two addresses in bytes 1 and 2,
-/// and the attributes.
+/// The body that asks for the route of UDP datagrams from `port` to `peer`:
+/// `struct rtmsg`, with the family in byte 0 and the lengths of the two
+/// addresses in bytes 1 and 2, and the attributes.
 fn route_request(
-    peer: IpAddr,
+    port: u16,
+    peer: SocketAddr,
     source: Option<IpAddr>,
     interface: Option<InterfaceIndex>,
 ) -> Vec<u8> {
     let (family, bits) = match peer {
-        IpAddr::V4(_) => (libc::AF_INET, 32),
-        IpAddr::V6(_) => (libc::AF_INET6, 128),
+        SocketAddr::V4(_) => (libc::AF_INET, 32),
+        SocketAddr::V6(_) => (libc::AF_INET6, 128),
     };
     let mut body = vec![0; ROUTE_BODY_SIZE];
     body[0] = u8::try_from(family).expect("a family of 8 bits");
     body[1] = bits;
-    push_attribute(&mut body, libc::RTA_DST, &ip_bytes(peer));
+    push_attribute(&mut body, libc::RTA_DST, &ip_bytes(peer.ip()));
     if let Some(source) = source {
         body[2] = bits;
         push_attribute(&mut body, libc::RTA_SRC, &ip_bytes(source));
@@ -326,6 +346,14 @@ fn route_request(
     if let Some(interface) = interface {
         push_attribute(&mut body, libc::RTA_OIF, &interface.get().to_ne_bytes());
     }
+    let udp = u8::try_from(libc::IPPROTO_UDP).expect("a protocol of 8 bits");
+    push_attribute(&mut body, ROUTE_PROTOCOL, &[udp]);
+    push_attribute(&mut body, ROUTE_SOURCE_PORT, &port.to_be_bytes());
+    push_attribute(
+        &mut body,
+        ROUTE_DESTINATION_PORT,
+        &peer.port().to_be_bytes(),
+    );
     body
 }
 

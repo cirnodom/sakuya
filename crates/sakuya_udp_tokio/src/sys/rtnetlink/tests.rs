@@ -162,7 +162,7 @@ fn the_error_of_a_refused_request_is_read() {
 fn a_route_is_asked_for_by_its_ends_and_read_with_its_interface_and_source() {
     let peer = Ipv4Addr::new(192, 0, 2, 9);
     let source = Ipv4Addr::new(10, 0, 0, 1);
-    let body = route_request(peer.into(), Some(source.into()), Some(index(3)));
+    let body = route_request(443, (peer, 9).into(), Some(source.into()), Some(index(3)));
     assert_eq!(body[..3], [2, 32, 32]);
     let asked: Vec<_> = Attributes(&body[ROUTE_BODY_SIZE..])
         .map(|attribute| (attribute.kind, attribute.value.to_vec()))
@@ -173,10 +173,13 @@ fn a_route_is_asked_for_by_its_ends_and_read_with_its_interface_and_source() {
             (libc::RTA_DST, peer.octets().to_vec()),
             (libc::RTA_SRC, source.octets().to_vec()),
             (libc::RTA_OIF, 3_u32.to_ne_bytes().to_vec()),
+            (ROUTE_PROTOCOL, vec![17]),
+            (ROUTE_SOURCE_PORT, vec![1, 187]),
+            (ROUTE_DESTINATION_PORT, vec![0, 9]),
         ]
     );
 
-    let mut body = route_request(peer.into(), None, Some(index(3)));
+    let mut body = route_request(443, (peer, 9).into(), None, Some(index(3)));
     push_attribute(&mut body, libc::RTA_PREFSRC, &source.octets());
     let bytes = message(libc::RTM_NEWROUTE, 0, &body);
     let answer = Messages(&bytes).next().unwrap();
@@ -207,7 +210,7 @@ fn everything_and_a_route_are_read_from_the_kernel() {
                 })
                 .expect("every network namespace has a loopback interface");
             let localhost = Ipv4Addr::LOCALHOST;
-            let route = watch.route((localhost, 9).into(), None, None).unwrap();
+            let route = watch.route(443, (localhost, 9).into(), None, None).unwrap();
             assert_eq!(
                 route,
                 Route {
