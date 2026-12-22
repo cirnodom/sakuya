@@ -25,7 +25,7 @@
 //!
 //! No asynchronous interface is provided here; [`WriteOutcome::Wait`] tells
 //! the caller to retry once the cause may have changed.
-use super::{StreamSender, WriteLimit};
+use super::{CommittedEnd, StreamSender, WriteLimit};
 use bytes::Buf;
 use sakuya_stream_v1::connection_send_credit::{
     ConnectionCreditReservation, ConnectionSendFlowController,
@@ -38,7 +38,6 @@ use sakuya_stream_v1::send::termination::{SendTerminationEvent, SendTerminationP
 use sakuya_stream_v1::send::write::{
     FlushError, WriteError, WriteOutcome, WriteReport, WriteWait, write_error,
 };
-use sakuya_stream_v1::send::{SendEndState, StreamResetError};
 use sakuya_stream_v1::send_buffer::covered_bytes::{CoveredBytes, TakePrefix};
 use sakuya_stream_v1::send_buffer::{SendMarker, StreamSendBuffer};
 use sakuya_var_int::VarInt;
@@ -85,10 +84,10 @@ where
         M: Clone,
     {
         self.check_connection_open()?;
-        match self.end_state() {
-            SendEndState::Reset { .. } => return Err(StreamResetError.into()),
-            SendEndState::Closed { .. } => return write_error::ClosedSnafu.fail(),
-            SendEndState::Open => {}
+        match self.end.committed() {
+            Some(CommittedEnd::Reset { error, .. }) => return Err(error.into()),
+            Some(CommittedEnd::Closed { .. }) => return write_error::ClosedSnafu.fail(),
+            None => {}
         }
         if !source.has_remaining() {
             return Ok(WriteOutcome::Written(WriteReport::new(VarInt::ZERO)));
@@ -190,8 +189,8 @@ where
     /// reset is in effect, even if nothing remains to deliver.
     pub fn flush(&self) -> Result<(), FlushError<Lc>> {
         self.check_connection_open()?;
-        if let SendEndState::Reset { .. } = self.end_state() {
-            return Err(StreamResetError.into());
+        if let Some(CommittedEnd::Reset { error, .. }) = self.end.committed() {
+            return Err(error.into());
         }
         Ok(())
     }

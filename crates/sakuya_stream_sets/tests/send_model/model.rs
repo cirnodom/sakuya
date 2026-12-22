@@ -414,6 +414,7 @@ struct ModelStream {
     coverage_end: u64,
     end: ModelEnd,
     end_source: EndSource,
+    reset_error: Option<StreamResetError>,
     exposed_final: Option<u64>,
     /// The end frames whose exposure succeeded.
     sent_fin: bool,
@@ -436,6 +437,7 @@ impl ModelStream {
             coverage_end: 0,
             end: ModelEnd::Open,
             end_source: EndSource::Application,
+            reset_error: None,
             exposed_final: None,
             sent_fin: false,
             last_reset_frame: None,
@@ -547,7 +549,7 @@ trait Sender {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WriteFailure {
     ConnectionClosed,
-    Reset,
+    Reset(StreamResetError),
     Closed,
     Limit { end: VarInt, reason: u64 },
     Exhausted,
@@ -576,7 +578,7 @@ macro_rules! impl_sender {
                 #[allow(clippy::redundant_closure_call)]
                 self.write(source, &options()).map_err(|error| match error {
                     WriteError::LayerEnded { .. } => WriteFailure::ConnectionClosed,
-                    WriteError::Reset { .. } => WriteFailure::Reset,
+                    WriteError::Reset { source } => WriteFailure::Reset(source),
                     WriteError::Closed => WriteFailure::Closed,
                     WriteError::WriteLimitReached {
                         write_limit_end,
@@ -704,10 +706,8 @@ fn step<S: Sender, P: PolicyModel>(
                 Err(FlushError::LayerEnded {
                     source: LayerEndedError::new(LayerEnd::ConnectionClosed(close_reason())),
                 })
-            } else if s.is_reset() {
-                Err(FlushError::Reset {
-                    source: StreamResetError,
-                })
+            } else if let Some(source) = s.reset_error {
+                Err(FlushError::Reset { source })
             } else {
                 Ok(())
             };
@@ -737,10 +737,8 @@ fn step<S: Sender, P: PolicyModel>(
                 Err(CloseError::LayerEnded {
                     source: LayerEndedError::new(LayerEnd::ConnectionClosed(close_reason())),
                 })
-            } else if s.is_reset() {
-                Err(CloseError::AlreadyReset {
-                    source: StreamResetError,
-                })
+            } else if let Some(source) = s.reset_error {
+                Err(CloseError::AlreadyReset { source })
             } else {
                 if s.end == ModelEnd::Open {
                     s.end = ModelEnd::Closed {
@@ -845,8 +843,8 @@ fn write<S: Sender, P: PolicyModel>(
     let mut input = source(stream, offset, len);
     let expected = if s.connection_closed {
         Err(WriteFailure::ConnectionClosed)
-    } else if s.is_reset() {
-        Err(WriteFailure::Reset)
+    } else if let Some(source) = s.reset_error {
+        Err(WriteFailure::Reset(source))
     } else if matches!(s.end, ModelEnd::Closed { .. }) {
         Err(WriteFailure::Closed)
     } else if len == 0 {
@@ -1294,7 +1292,7 @@ fn run<S: Sender, P: PolicyModel>(
         // model's own transitions.
         assert!(model.limit >= old_limit);
         assert!(model.committed() >= old_committed);
-        for (old, new) in old_streams.iter().zip(&model.streams) {
+        for ((old, new), sender) in old_streams.iter().zip(&mut model.streams).zip(&senders) {
             assert!(new.limit >= old.limit && new.written >= old.written);
             assert!(new.exposure >= old.exposure);
             if let Some(final_size) = old.final_size() {
@@ -1304,6 +1302,29 @@ fn run<S: Sender, P: PolicyModel>(
                 ModelEnd::Reset { code, .. } | ModelEnd::ResetAt { code, .. } => Some(code),
                 ModelEnd::Open | ModelEnd::Closed { .. } => None,
             };
+            // Both model policies either answer the stop immediately or
+            // only narrow the write limit. Observe the first transition,
+            // independently of the source of later targets.
+            if !old.is_reset()
+                && let Some(first) = reset_code(new.end)
+            {
+                let reset_code = code(first);
+                new.reset_error = Some(match op {
+                    Op::StopSending { .. } => StreamResetError::ForStopSending {
+                        reset_code,
+                        stop_sending_code: code(new.stop_code.unwrap()),
+                    },
+                    _ => StreamResetError::Local {
+                        reset_code,
+                        initiated_by: new.end_source,
+                    },
+                });
+            }
+            if let Some(source) = new.reset_error
+                && !new.connection_closed
+            {
+                assert_eq!(sender.sender_flush(), Err(FlushError::Reset { source }));
+            }
             if let (Some(a), Some(b)) = (reset_code(old.end), reset_code(new.end)) {
                 assert_eq!(a, b, "error code changed");
                 assert!(

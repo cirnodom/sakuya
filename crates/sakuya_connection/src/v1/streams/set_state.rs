@@ -46,7 +46,7 @@ use sakuya_stream_v1::{
     },
     receive_buffer::StreamReceiveBuffer,
     send::{
-        SendEndState, SendStreamState, SendTerminalState, StreamEndFrame, StreamResetError,
+        SendEndState, SendStreamState, SendTerminalState, StreamEndFrame,
         composition::SendComposition,
         finish::CloseError,
         flow_control::{BudgetedSendAdmission, SharedSendBufferBudget},
@@ -418,6 +418,25 @@ impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
         // each has its waker among the writer's too
         self.shared_waits.clear();
         core::mem::take(&mut self.writer)
+    }
+
+    /// End the sending as the application asks, with `end`, and give the
+    /// wakers of the writers that wait if that changed how the sending ends:
+    /// no write that waits can go on, and an operation that waits through
+    /// another share of the stream learns it when it is polled again.
+    ///
+    /// The caller wakes them once it let go of the part's lock.
+    pub(super) fn end_locally<E>(
+        &mut self,
+        end: impl FnOnce(&mut SenderOf<Lc, Rs, P>) -> Result<(), E>,
+    ) -> Result<PartWaiters, E> {
+        let before = self.sender.end_state();
+        end(&mut self.sender)?;
+        Ok(if self.sender.end_state() == before {
+            PartWaiters::new()
+        } else {
+            self.take_writers()
+        })
     }
 }
 
@@ -1548,9 +1567,10 @@ where
     /// One try of a write of `input` with `marker`: the data it took moves
     /// from the application to the transport, given through `events`.
     /// Held back by the stream's limit or its policy, it keeps `waker`, for
-    /// the MAX_STREAM_DATA, the STOP_SENDING or the layer's end that wakes
-    /// it; held back by the connection's credit or the send buffer budget, it
-    /// keeps it too, and whoever writes registers it for those
+    /// the MAX_STREAM_DATA, the STOP_SENDING, the end of the stream through
+    /// another share or the layer's end that wakes it; held back by the
+    /// connection's credit or the send buffer budget, it keeps it too, and
+    /// whoever writes registers it for those
     /// ([`wait_for_shared`](Self::wait_for_shared)). Once the write took data
     /// or failed, the registrations made with `waker` end.
     #[allow(clippy::type_complexity)] // the write's result
@@ -1641,11 +1661,15 @@ where
 
     /// Close the stream: its end moves to the transport, given through
     /// `events`, when the close ends a stream that was open; closing again
-    /// moves nothing.
-    pub(super) fn close_from<E: SharedEvents>(&mut self, events: &E) -> Result<(), CloseError<Lc>> {
+    /// moves nothing. The wakers it gives are those of
+    /// [`end_locally`](Self::end_locally).
+    pub(super) fn close_from<E: SharedEvents>(
+        &mut self,
+        events: &E,
+    ) -> Result<PartWaiters, CloseError<Lc>> {
         let was_open =
             recorded(events).map(|_| matches!(self.sender.end_state(), SendEndState::Open));
-        let closed = self.sender.close();
+        let closed = self.end_locally(SenderOf::<Lc, Rs, P>::close);
         if was_open == Some(true)
             && closed.is_ok()
             && let SendEndState::Closed { final_size, .. } = self.sender.end_state()
@@ -1667,18 +1691,17 @@ where
 
     /// One poll of a wait for every byte and the FIN to be acknowledged:
     /// keeps `waker` while they are not, for the acknowledgment, the
-    /// STOP_SENDING or the layer's end that wakes it.
+    /// STOP_SENDING, a reset through another share or the layer's end that wakes
+    /// it.
     pub(super) fn poll_all_acknowledged(
         &mut self,
         waker: &Waker,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
-        match self.sender.terminal_state() {
-            Some(SendTerminalState::DataRecvd) => return Poll::Ready(Ok(())),
-            Some(SendTerminalState::ResetRecvd) => {
-                return Poll::Ready(Err(StreamResetError.into()));
-            }
-            None => {}
+        if self.sender.terminal_state() == Some(SendTerminalState::DataRecvd) {
+            return Poll::Ready(Ok(()));
         }
+        // Even after RESET_STREAM is acknowledged, flush retains the
+        // original reset cause and checks the layer's end first.
         match self.sender.flush() {
             Err(FlushError::LayerEnded { source }) => return Poll::Ready(Err(source.into())),
             Err(FlushError::Reset { source }) => return Poll::Ready(Err(source.into())),

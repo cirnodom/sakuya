@@ -86,7 +86,10 @@ enum PolicyPlan<R, T> {
     /// Narrow the write limit end strictly.
     NarrowWriteLimit { write_limit_end: VarInt, reason: R },
     /// Install a reset target.
-    Reset(T),
+    Reset {
+        target: T,
+        stop_sending_code: Option<ApplicationErrorCode>,
+    },
 }
 
 /// The connection is closed; stands for [`LayerEndedError`] in the
@@ -110,6 +113,8 @@ enum PolicyViolationError<T: LocalResetTarget> {
     NarrowAfterInputClosed,
     #[snafu(display("termination policy narrowed the write limit without a STOP_SENDING request"))]
     NarrowWithoutStopSending,
+    #[snafu(display("termination policy answered STOP_SENDING without a request"))]
+    ResetWithoutStopSending,
     #[snafu(display(
         "termination policy widened the write limit end from {current} to {requested}"
     ))]
@@ -203,10 +208,10 @@ where
     /// [`CloseError::LayerEnded`], then [`CloseError::AlreadyReset`].
     pub fn close(&mut self) -> Result<(), CloseError<Lc>> {
         self.check_connection_open()?;
-        match self.end_state() {
-            SendEndState::Reset { .. } => Err(StreamResetError.into()),
-            SendEndState::Closed { .. } => Ok(()),
-            SendEndState::Open => {
+        match self.end.committed() {
+            Some(CommittedEnd::Reset { error, .. }) => Err(error.into()),
+            Some(CommittedEnd::Closed { .. }) => Ok(()),
+            None => {
                 self.commit_close(EndSource::Application);
                 self.dispatch_termination(SendTerminationEvent::EndCommitted {
                     source: EndSource::Application,
@@ -261,7 +266,7 @@ where
                 enforce_policy(check_completed_final_size::<T>(request, bounds, chosen))
             }
         };
-        self.commit_reset(target, EndSource::Application);
+        self.commit_reset(target, EndSource::Application, None);
         self.dispatch_termination(SendTerminationEvent::EndCommitted {
             source: EndSource::Application,
         });
@@ -344,7 +349,12 @@ where
     }
 
     /// Installs `target`, which [`plan_reset`](Self::plan_reset) accepted.
-    fn commit_reset(&mut self, target: T, source: EndSource) {
+    fn commit_reset(
+        &mut self,
+        target: T,
+        source: EndSource,
+        stop_sending_code: Option<ApplicationErrorCode>,
+    ) {
         let retention = ResetRetention {
             final_size: target.final_size(),
             reliable_size: target.reliable_size(),
@@ -358,7 +368,24 @@ where
             // it breaks the `StreamSendBuffer` contract.
             unreachable!("send buffer refused a checked reset target {target:?}: {error}");
         }
-        self.set_end(CommittedEnd::Reset { target, source });
+        let error = match self.end.committed() {
+            Some(CommittedEnd::Reset { error, .. }) => error,
+            _ => match stop_sending_code {
+                Some(stop_sending_code) => StreamResetError::ForStopSending {
+                    reset_code: target.error_code(),
+                    stop_sending_code,
+                },
+                None => StreamResetError::Local {
+                    reset_code: target.error_code(),
+                    initiated_by: source,
+                },
+            },
+        };
+        self.set_end(CommittedEnd::Reset {
+            target,
+            source,
+            error,
+        });
         self.notify_flow_control(StreamCreditEvent::EndCommitted { source });
     }
 
@@ -405,8 +432,11 @@ where
                 self.notify_flow_control(StreamCreditEvent::WriteLimitNarrowed { write_limit_end });
                 Some(SendTerminationEvent::WriteLimitNarrowed { write_limit_end })
             }
-            PolicyPlan::Reset(target) => {
-                self.commit_reset(target, EndSource::Policy);
+            PolicyPlan::Reset {
+                target,
+                stop_sending_code,
+            } => {
+                self.commit_reset(target, EndSource::Policy, stop_sending_code);
                 Some(SendTerminationEvent::EndCommitted {
                     source: EndSource::Policy,
                 })
@@ -423,12 +453,12 @@ where
     ) -> Result<PolicyPlan<C::WriteLimitReason, T>, PolicyViolationError<T>> {
         match action {
             TerminationAction::Keep => Ok(PolicyPlan::Keep),
-            TerminationAction::Close => match self.end_state() {
-                SendEndState::Closed { .. } => Ok(PolicyPlan::Keep),
-                SendEndState::Reset { .. } => {
-                    Err(StreamResetError).context(policy_violation::CloseAfterResetSnafu)
+            TerminationAction::Close => match self.end.committed() {
+                Some(CommittedEnd::Closed { .. }) => Ok(PolicyPlan::Keep),
+                Some(CommittedEnd::Reset { error, .. }) => {
+                    Err(error).context(policy_violation::CloseAfterResetSnafu)
                 }
-                SendEndState::Open => {
+                None => {
                     if self.is_connection_closed() {
                         return Err(ConnectionIsClosed)
                             .context(policy_violation::CloseAfterConnectionClosedSnafu);
@@ -470,7 +500,16 @@ where
                 })
             }
             // A complete target is its request with its final size.
-            TerminationAction::Reset(target) => {
+            TerminationAction::Reset(target) | TerminationAction::ResetForStopSending(target) => {
+                let stop_sending_code =
+                    if matches!(action, TerminationAction::ResetForStopSending(_)) {
+                        Some(
+                            self.stop_sending_code()
+                                .ok_or(PolicyViolationError::ResetWithoutStopSending)?,
+                        )
+                    } else {
+                        None
+                    };
                 let plan = match self.plan_reset(target.request(), Some(target.final_size())) {
                     Ok(plan) => plan,
                     Err(error) => {
@@ -488,7 +527,10 @@ where
                 };
                 match plan {
                     ResetPlan::Unchanged => Ok(PolicyPlan::Keep),
-                    ResetPlan::Install(target) => Ok(PolicyPlan::Reset(target)),
+                    ResetPlan::Install(target) => Ok(PolicyPlan::Reset {
+                        target,
+                        stop_sending_code,
+                    }),
                     ResetPlan::CompleteFinalSize(_) => {
                         // invariant: `plan_reset` leaves the final size open
                         // only for a request that names none.

@@ -1560,11 +1560,13 @@ where
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        self.change_held_sending(
+        let waiting = self.change_held_sending(
             held.stream_id(),
             &mut placed::<_, P, Ij>(publish),
             |end, events, _| end.close_from(events),
-        )?
+        )??;
+        wake_part_waiters(waiting);
+        Ok(())
     }
 
     fn reset<Ij, Kp>(
@@ -1576,11 +1578,13 @@ where
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        self.change_held_sending(
+        let waiting = self.change_held_sending(
             held.stream_id(),
             &mut placed::<_, P, Ij>(publish),
-            |end, _, _| Rs::reset(&mut end.sender, code),
-        )?
+            |end, _, _| end.end_locally(|sender| Rs::reset(sender, code)),
+        )??;
+        wake_part_waiters(waiting);
+        Ok(())
     }
 
     fn reset_with<Ij, Kp>(
@@ -1593,11 +1597,13 @@ where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
         let support = self.set.peer_reset_support;
-        self.change_held_sending(
+        let waiting = self.change_held_sending(
             held.stream_id(),
             &mut placed::<_, P, Ij>(publish),
-            |end, _, _| Rs::reset_with(&mut end.sender, support, request),
-        )?
+            |end, _, _| end.end_locally(|sender| Rs::reset_with(sender, support, request)),
+        )??;
+        wake_part_waiters(waiting);
+        Ok(())
     }
 
     /// Writes go into the send buffer at once: nothing is held back, and it

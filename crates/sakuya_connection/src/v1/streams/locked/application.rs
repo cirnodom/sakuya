@@ -93,7 +93,7 @@ use super::{
 };
 use crate::v1::streams::set_state::{
     ChunkOf, ConnectionReceive, ReadErrorOf, ReceivingEnd, SendingEnd, WriteLimitReasonOf,
-    new_receiving_end, new_sending_end, read_block, read_count,
+    new_receiving_end, new_sending_end, read_block, read_count, wake_part_waiters,
 };
 use nitori_driver::{
     driver::Lend,
@@ -297,12 +297,16 @@ where
     /// close ends a stream that was open; closing again moves nothing.
     pub(super) fn close(&mut self) -> Result<(), CloseError<Lc>> {
         let shared = self.shared;
-        self.with_part(|end| end.close_from(&shared.events))?
+        let waiting = self.with_part(|end| end.close_from(&shared.events))??;
+        wake_part_waiters(waiting);
+        Ok(())
     }
 
     /// See [`StreamWrite::reset`].
     pub(super) fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Lc>> {
-        self.with_part(|end| Rs::reset(&mut end.sender, code))?
+        let waiting = self.with_part(|end| end.end_locally(|sender| Rs::reset(sender, code)))??;
+        wake_part_waiters(waiting);
+        Ok(())
     }
 
     /// See [`LockedStreamSendShare::reset_with`].
@@ -314,7 +318,11 @@ where
             return Err(LayerEndedError::new(marked.clone()).into());
         }
         let support = self.shared.peer_reset_support_or_ended()?;
-        self.with_part(|end| Rs::reset_with(&mut end.sender, support, request))?
+        let waiting = self.with_part(|end| {
+            end.end_locally(|sender| Rs::reset_with(sender, support, request))
+        })??;
+        wake_part_waiters(waiting);
+        Ok(())
     }
 
     /// See [`StreamWrite::flush`]: writes go into the send buffer at once,

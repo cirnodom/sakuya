@@ -89,9 +89,13 @@ pub enum TerminationAction<R, T = LocalReset> {
     },
     /// Close normally at the written end.
     Close,
-    /// Reset with a complete target, as a reset request of the application
-    /// with that final size does.
+    /// Reset for a local reason with a complete target.
     Reset(T),
+    /// Reset in response to a received STOP_SENDING, immediately or later.
+    /// The sender supplies the first request's code. Without a request
+    /// this violates the [contract](self#contract). Replacing a target
+    /// preserves the reason for the first reset with either action.
+    ResetForStopSending(T),
 }
 
 /// Facts the automatic entry observes (`SendTerminationEvent`).

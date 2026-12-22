@@ -120,6 +120,29 @@ where
 }
 
 #[test]
+fn a_response_without_a_stop_request_panics_before_committing() {
+    let connection = Arc::new(AtomicConnectionSendFlowController::new(v(1000)));
+    let mut stream = sender(&connection, |event, _| match event {
+        SendTerminationEvent::WriterAbandoned => {
+            TerminationAction::ResetForStopSending(LocalReset {
+                error_code: code(1),
+                final_size: v(0),
+            })
+        }
+        _ => TerminationAction::Keep,
+    });
+    write(&mut stream, 100);
+    let outcome = catch_unwind(AssertUnwindSafe(|| stream.on_writer_abandoned()));
+    assert!(outcome.is_err());
+    assert_eq!(stream.end_state(), SendEndState::Open);
+    assert_eq!(connection.reserved(), v(100));
+    assert_eq!(
+        stream.composition().buffer.retention(),
+        None::<ResetRetention>
+    );
+}
+
+#[test]
 fn an_illegal_automatic_reset_changes_nothing_before_the_panic() {
     let connection = Arc::new(AtomicConnectionSendFlowController::new(v(1000)));
     let mut stream = sender(&connection, |event, context| match event {

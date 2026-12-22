@@ -1367,8 +1367,10 @@ fn a_set_without_events_reclaims_as_one_with_them() {
 }
 
 mod data_blocked;
+mod local_end;
 mod read_write;
 mod send_buffer_limit;
+mod stop_sending;
 
 /// A fixed send buffer limit of `bytes`.
 fn fixed(bytes: usize) -> SendBufferLimit {

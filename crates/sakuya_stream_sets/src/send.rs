@@ -45,7 +45,7 @@ use sakuya_stream_v1::send::termination::{
 };
 use sakuya_stream_v1::send::write::SharedWriteLimitReason;
 use sakuya_stream_v1::send::{
-    EndSource, SendEndState, SendStreamState, SendTerminalState, StreamEndFrame,
+    EndSource, SendEndState, SendStreamState, SendTerminalState, StreamEndFrame, StreamResetError,
 };
 use sakuya_stream_v1::send_buffer::visibility::UsageBeyondCoverageError;
 use sakuya_stream_v1::send_buffer::{
@@ -166,21 +166,28 @@ enum CommittedEnd<T> {
     Reset {
         target: T,
         source: EndSource,
+        /// Why the first reset took effect, independent of later targets.
+        error: StreamResetError,
     },
 }
 
 impl<T: LocalResetTarget> EndPhase<T> {
-    fn end_state(&self) -> SendEndState<T> {
+    fn committed(&self) -> Option<CommittedEnd<T>> {
         match *self {
-            Self::Open => SendEndState::Open,
-            Self::Ended {
-                end: CommittedEnd::Closed { final_size, source },
-                ..
-            } => SendEndState::Closed { final_size, source },
-            Self::Ended {
-                end: CommittedEnd::Reset { target, source },
-                ..
-            } => SendEndState::Reset { target, source },
+            Self::Open => None,
+            Self::Ended { end, .. } => Some(end),
+        }
+    }
+
+    fn end_state(&self) -> SendEndState<T> {
+        match self.committed() {
+            None => SendEndState::Open,
+            Some(CommittedEnd::Closed { final_size, source }) => {
+                SendEndState::Closed { final_size, source }
+            }
+            Some(CommittedEnd::Reset { target, source, .. }) => {
+                SendEndState::Reset { target, source }
+            }
         }
     }
 

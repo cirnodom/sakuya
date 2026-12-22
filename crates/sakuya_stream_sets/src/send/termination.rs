@@ -14,7 +14,7 @@ use sakuya_wire_v1::application_error::ApplicationErrorCode;
 /// writer and data without a destination with a reset.
 ///
 /// - Chooses the smallest legal final size.
-/// - Answers `STOP_SENDING` at once with a [`TerminationAction::Reset`]
+/// - Answers `STOP_SENDING` at once with a [`TerminationAction::ResetForStopSending`]
 ///   carrying its error code; a reset already in effect stays as it is.
 /// - Resets with the configured `abandon_code` when the stream writer is
 ///   abandoned while input is open; an abandoned writer of a closed or reset
@@ -54,14 +54,11 @@ impl ResetOnAbandonTermination {
         self.destination_exhausted_code
     }
 
-    fn reset(
-        error_code: ApplicationErrorCode,
-        context: &SendTerminationContext,
-    ) -> TerminationAction<!> {
-        TerminationAction::Reset(LocalReset {
+    fn reset(error_code: ApplicationErrorCode, context: &SendTerminationContext) -> LocalReset {
+        LocalReset {
             error_code,
             final_size: context.minimum_final_size(VarInt::ZERO),
-        })
+        }
     }
 }
 
@@ -81,16 +78,16 @@ impl SendTerminationPolicy for ResetOnAbandonTermination {
                 TerminationAction::Keep
             }
             (SendTerminationEvent::StopSendingReceived { error_code }, _) => {
-                Self::reset(error_code, context)
+                TerminationAction::ResetForStopSending(Self::reset(error_code, context))
             }
             (SendTerminationEvent::WriterAbandoned, SendEndState::Open) => {
-                Self::reset(self.abandon_code, context)
+                TerminationAction::Reset(Self::reset(self.abandon_code, context))
             }
             (SendTerminationEvent::DestinationExhausted { .. }, SendEndState::Reset { .. }) => {
                 TerminationAction::Keep
             }
             (SendTerminationEvent::DestinationExhausted { .. }, _) => {
-                Self::reset(self.destination_exhausted_code, context)
+                TerminationAction::Reset(Self::reset(self.destination_exhausted_code, context))
             }
             _ => TerminationAction::Keep,
         }

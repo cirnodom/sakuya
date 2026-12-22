@@ -11,6 +11,7 @@
 //! transparently; a single type may also fulfil several contracts.
 use local_reset::{LocalReset, LocalResetTarget};
 use sakuya_var_int::{VarInt, VarIntField};
+use sakuya_wire_v1::application_error::ApplicationErrorCode;
 use sakuya_wire_v1::frame::UndecidedLength;
 use sakuya_wire_v1::frame::{reset_stream::ResetStreamFrame, stream::StreamFrame};
 use sakuya_wire_v1::stream_id::StreamId;
@@ -124,8 +125,27 @@ pub enum SendTerminalState {
 /// Writing, flushing and closing report it through their own errors, which
 /// hold this one as their source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
-#[snafu(display("the stream was reset"))]
-pub struct StreamResetError;
+#[snafu(module(stream_reset_error))]
+pub enum StreamResetError {
+    /// The application or policy reset the stream for a local reason.
+    #[snafu(display("the stream was reset locally by {initiated_by:?} with code {reset_code}"))]
+    Local {
+        /// The error code fixed by the first reset.
+        reset_code: ApplicationErrorCode,
+        /// Who first decided to reset, even if the target later changed.
+        initiated_by: EndSource,
+    },
+    /// The policy reset the stream in response to a peer request.
+    #[snafu(display(
+        "the stream was reset with code {reset_code} in response to STOP_SENDING with code {stop_sending_code}"
+    ))]
+    ForStopSending {
+        /// The error code fixed by the first reset.
+        reset_code: ApplicationErrorCode,
+        /// The peer's first STOP_SENDING code, which may differ from the reset code.
+        stop_sending_code: ApplicationErrorCode,
+    },
+}
 
 /// The end frame a stream has to send (`StreamEndFrame`): the wire frame that
 /// carries the committed end, as `StreamSender::prepare_end_frame` of the package

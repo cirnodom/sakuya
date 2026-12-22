@@ -14,7 +14,6 @@ use sakuya_stream_v1::connection::{
     CloseReason, ImmediateClose, LayerEnd, LayerEndedError, TransportImmediateClose,
 };
 use sakuya_stream_v1::connection_send_credit::AtomicConnectionCreditReservation;
-use sakuya_stream_v1::send::StreamResetError;
 use sakuya_stream_v1::send::composition::SendComposition;
 use sakuya_stream_v1::send::finish::{
     CloseError, ProtocolTerminalError, ResetError, ResetWithFinalSizeError,
@@ -39,6 +38,13 @@ use sakuya_stream_v1::stream_end::{
 };
 use sakuya_var_int::VarIntWidth;
 use std::sync::Arc;
+
+mod reset_reason;
+
+const APPLICATION_RESET: StreamResetError = StreamResetError::Local {
+    reset_code: CODE,
+    initiated_by: EndSource::Application,
+};
 
 /// A sender whose policy answers events with `script`.
 fn scripted_sender<S>(
@@ -620,7 +626,7 @@ fn empty_input_and_flush_table() {
             reset,
             Err("reset"),
             Err(FlushError::Reset {
-                source: StreamResetError,
+                source: APPLICATION_RESET,
             }),
         ),
         (
@@ -628,7 +634,7 @@ fn empty_input_and_flush_table() {
             reset_delivered,
             Err("reset"),
             Err(FlushError::Reset {
-                source: StreamResetError,
+                source: APPLICATION_RESET,
             }),
         ),
         (
@@ -654,7 +660,7 @@ fn empty_input_and_flush_table() {
             }
             Err(WriteError::Closed) => Err("closed"),
             Err(WriteError::Reset {
-                source: StreamResetError,
+                source: APPLICATION_RESET,
             }) => Err("reset"),
             Err(WriteError::LayerEnded { .. }) => Err("connection closed"),
             Err(error) => panic!("{state}: unexpected {error:?}"),
@@ -713,7 +719,7 @@ fn write_errors_follow_the_check_order() {
     assert!(matches!(
         sender.write(&mut source(1), &options()),
         Err(WriteError::Reset {
-            source: StreamResetError
+            source: APPLICATION_RESET
         })
     ));
 
@@ -749,7 +755,7 @@ fn close_errors_follow_the_check_order() {
     assert_eq!(
         sender.close(),
         Err(CloseError::AlreadyReset {
-            source: StreamResetError
+            source: APPLICATION_RESET
         })
     );
     sender.on_layer_ended(LayerEnd::ConnectionClosed(close_reason()));
@@ -920,7 +926,7 @@ fn state_transition_table() {
     assert_eq!(
         sender.close(),
         Err(CloseError::AlreadyReset {
-            source: StreamResetError
+            source: APPLICATION_RESET
         })
     );
 
@@ -1673,6 +1679,16 @@ fn an_exhausted_destination_resets_the_stream_by_default() {
         }
     );
     assert!(sender.composition().buffer.retained().next().is_none());
+    sender.on_stop_sending(EXHAUSTED_CODE);
+    assert_eq!(
+        sender.flush(),
+        Err(FlushError::Reset {
+            source: StreamResetError::Local {
+                reset_code: EXHAUSTED_CODE,
+                initiated_by: EndSource::Policy,
+            }
+        })
+    );
 }
 
 /// An unfulfilled intent without a fallback resets the stream too; a reset

@@ -410,7 +410,11 @@ fn a_reset_at_decision_after_a_plain_reset_is_a_policy_violation() {
     let connection = new_connection(10_000);
     let mut sender = scripted_sender(&connection, 1000, |event, _| match event {
         SendTerminationEvent::StopSendingReceived { error_code } => {
-            TerminationAction::Reset(LocalResetAt::ResetAt(reset_target(*error_code, 0, 0)))
+            TerminationAction::ResetForStopSending(LocalResetAt::ResetAt(reset_target(
+                *error_code,
+                0,
+                0,
+            )))
         }
         _ => TerminationAction::Keep,
     });
@@ -583,7 +587,10 @@ fn state_transition_table() {
     assert_eq!(
         sender.close(),
         Err(CloseError::AlreadyReset {
-            source: StreamResetError
+            source: StreamResetError::Local {
+                reset_code: CODE,
+                initiated_by: EndSource::Application
+            }
         })
     );
 
@@ -986,6 +993,16 @@ fn default_termination_resets_on_stop_sending() {
         reset_state(OTHER_CODE, 250, EndSource::Policy)
     );
 
+    assert_eq!(
+        sender.flush(),
+        Err(FlushError::Reset {
+            source: StreamResetError::ForStopSending {
+                reset_code: OTHER_CODE,
+                stop_sending_code: OTHER_CODE
+            },
+        })
+    );
+
     // Closed: reset with the fixed final size.
     let mut sender = default_sender(&connection, 1000);
     write_all(&mut sender, 100);
@@ -1021,6 +1038,16 @@ fn default_termination_resets_on_stop_sending() {
     assert_eq!(
         sender.end_state(),
         reset_at_state(CODE, 0, 600, EndSource::Policy)
+    );
+
+    assert_eq!(
+        sender.flush(),
+        Err(FlushError::Reset {
+            source: StreamResetError::Local {
+                reset_code: CODE,
+                initiated_by: EndSource::Application
+            },
+        })
     );
 
     // An abandoned writer of an open stream: RESET_STREAM.
@@ -1072,4 +1099,34 @@ fn reset_stream_at_is_data_sent_and_reset_stream_reset_sent() {
         .enter_terminal_state(SendTerminalState::ResetRecvd)
         .unwrap();
     assert_eq!(sender.send_state(), State::ResetRecvd);
+}
+
+#[test]
+fn an_application_shortening_a_response_keeps_the_first_stop_code() {
+    let connection = new_connection(1000);
+    let mut sender = scripted_sender(&connection, 1000, |event, _| match event {
+        SendTerminationEvent::StopSendingReceived { error_code } if *error_code == OTHER_CODE => {
+            TerminationAction::ResetForStopSending(LocalResetAt::ResetAt(reset_target(
+                OTHER_CODE, 60, 100,
+            )))
+        }
+        _ => TerminationAction::Keep,
+    });
+    write_all(&mut sender, 100);
+    sender.on_stop_sending(CODE);
+    sender.on_stop_sending(OTHER_CODE);
+    sender.reset_at(SUPPORT, OTHER_CODE, v(20)).unwrap();
+    assert_eq!(
+        sender.end_state(),
+        reset_at_state(OTHER_CODE, 20, 100, EndSource::Application)
+    );
+    assert_eq!(
+        sender.close(),
+        Err(CloseError::AlreadyReset {
+            source: StreamResetError::ForStopSending {
+                reset_code: OTHER_CODE,
+                stop_sending_code: CODE
+            },
+        })
+    );
 }

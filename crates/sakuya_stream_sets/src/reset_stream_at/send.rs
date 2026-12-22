@@ -194,10 +194,10 @@ impl SendTerminationPolicy<LocalResetAt> for ResetOnAbandonTermination {
             return TerminationAction::Keep;
         }
         let reset = |error_code| {
-            TerminationAction::Reset(LocalResetAt::Reset(LocalReset {
+            LocalResetAt::Reset(LocalReset {
                 error_code,
                 final_size: context.minimum_final_size(VarInt::ZERO),
-            }))
+            })
         };
         match (event, context.end_state) {
             (
@@ -215,16 +215,18 @@ impl SendTerminationPolicy<LocalResetAt> for ResetOnAbandonTermination {
                 },
             ) => {
                 if target.reliable_size() > VarInt::ZERO {
-                    TerminationAction::Reset(LocalResetAt::ResetAt(
+                    TerminationAction::ResetForStopSending(LocalResetAt::ResetAt(
                         target.without_reliable_prefix(),
                     ))
                 } else {
                     TerminationAction::Keep
                 }
             }
-            (SendTerminationEvent::StopSendingReceived { error_code }, _) => reset(error_code),
+            (SendTerminationEvent::StopSendingReceived { error_code }, _) => {
+                TerminationAction::ResetForStopSending(reset(error_code))
+            }
             (SendTerminationEvent::WriterAbandoned, SendEndState::Open) => {
-                reset(self.abandon_code())
+                TerminationAction::Reset(reset(self.abandon_code()))
             }
             (
                 SendTerminationEvent::DestinationExhausted { .. },
@@ -252,7 +254,7 @@ impl SendTerminationPolicy<LocalResetAt> for ResetOnAbandonTermination {
                 }
             }
             (SendTerminationEvent::DestinationExhausted { .. }, _) => {
-                reset(self.destination_exhausted_code())
+                TerminationAction::Reset(reset(self.destination_exhausted_code()))
             }
             _ => TerminationAction::Keep,
         }
