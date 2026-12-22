@@ -64,11 +64,18 @@ pub(super) async fn retry<E: EndpointChoices, H: ReplySource<E>>(
     input: H,
 ) -> Result<(), RetryError<H, <LinkOf<E> as Link>::SendError>> {
     let route = input.route();
-    if !route.tokens.binds(&route.facts.peer) {
-        return Err(RetryError::UnbindablePeer(input));
+    // A closed endpoint need not issue a token that goes nowhere.
+    if route.domain.is_closed() {
+        return Err(RetryError::EndpointClosed {
+            input,
+            source: EndpointClosedError,
+        });
     }
     if matches!(route.facts.token, ReturnedToken::Retry { .. }) {
         return Err(RetryError::AlreadyRetried(input));
+    }
+    if !route.tokens.binds(&route.facts.peer) {
+        return Err(RetryError::UnbindablePeer(input));
     }
     let token = match route.tokens.issue_retry(
         &route.facts.peer,
@@ -98,6 +105,7 @@ pub(super) async fn retry<E: EndpointChoices, H: ReplySource<E>>(
     if packet.len() > input.received_bytes().saturating_mul(3) {
         return Err(RetryError::AmplificationLimited(input));
     }
+    // The token component is the host's, and may have closed the endpoint.
     if route.domain.is_closed() {
         return Err(RetryError::EndpointClosed {
             input,
@@ -108,10 +116,12 @@ pub(super) async fn retry<E: EndpointChoices, H: ReplySource<E>>(
         payload: &packet,
         ecn: EcnMarking::NotEct,
     }];
+    // The input stays registered while the link sends, and ends with it: a
+    // failed send may still have sent, and a second Retry must not follow.
     let link = route.link.clone();
     match link.send(&batch).await {
         Ok(_) => Ok(()),
-        Err(source) => Err(RetryError::Send { input, source }),
+        Err(source) => Err(RetryError::Send { source }),
     }
 }
 
@@ -138,10 +148,12 @@ pub(super) async fn refuse<E: EndpointChoices, H: ReplySource<E>>(
         payload: &packet,
         ecn: EcnMarking::NotEct,
     }];
+    // As for a Retry, a failed send ends the attempt: a second reply could
+    // exceed the allowance.
     let link = route.link.clone();
     match link.send(&batch).await {
         Ok(_) => Ok(()),
-        Err(source) => Err(RefuseError::Send { input, source }),
+        Err(source) => Err(RefuseError::Send { source }),
     }
 }
 
@@ -154,7 +166,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingStart<E, S> {
     ///
     /// # Errors
     ///
-    /// [`RetryError`] keeps the input and registration if no packet was sent.
+    /// [`RetryError`]. Every failure before the packet was given to the link
+    /// returns the input with its registration. A failed send
+    /// ([`Send`](RetryError::Send)) ends the attempt.
     pub async fn retry(self) -> Result<(), RetryError<Self, <LinkOf<E> as Link>::SendError>> {
         retry::<E, _>(self).await
     }
@@ -164,7 +178,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingStart<E, S> {
     ///
     /// # Errors
     ///
-    /// [`RefuseError`] returns the input if the reply does not fit or the link failed.
+    /// [`RefuseError`] returns the input if the reply does not fit. A failed
+    /// send ([`Send`](RefuseError::Send)) ends the attempt.
     pub async fn refuse(
         self,
         close: TransportImmediateClose,
@@ -182,7 +197,9 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
     ///
     /// # Errors
     ///
-    /// [`RetryError`] keeps the input and registration if no packet was sent.
+    /// [`RetryError`]. Every failure before the packet was given to the link
+    /// returns the input with its registration. A failed send
+    /// ([`Send`](RetryError::Send)) ends the attempt.
     pub async fn retry(self) -> Result<(), RetryError<Self, <LinkOf<E> as Link>::SendError>> {
         retry::<E, _>(self).await
     }
@@ -192,7 +209,8 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
     ///
     /// # Errors
     ///
-    /// [`RefuseError`] returns the input if the reply does not fit or the link failed.
+    /// [`RefuseError`] returns the input if the reply does not fit. A failed
+    /// send ([`Send`](RefuseError::Send)) ends the attempt.
     pub async fn refuse(
         self,
         close: TransportImmediateClose,
@@ -211,7 +229,8 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> RegisteredInput<E, Tk> {
     ///
     /// # Errors
     ///
-    /// [`RefuseError`] returns the input if the reply does not fit or the link failed.
+    /// [`RefuseError`] returns the input if the reply does not fit. A failed
+    /// send ([`Send`](RefuseError::Send)) ends the attempt.
     pub async fn refuse(
         self,
         close: TransportImmediateClose,
@@ -220,8 +239,8 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> RegisteredInput<E, Tk> {
     }
 }
 
-/// The reply could not be sent. The same registration and all its input
-/// are returned to the caller.
+/// The attempt was not refused. A reply that was not given to the link
+/// returns the input `H` with its registration.
 #[derive(Debug, snafu::Snafu)]
 #[snafu(module)]
 pub enum RefuseError<H, S> {
@@ -231,17 +250,18 @@ pub enum RefuseError<H, S> {
         /// The input with its registration.
         input: H,
     },
-    /// The link did not accept the response.
+    /// The link failed to send the response. That does not mean that nothing
+    /// was sent, so the attempt ended: another response could exceed three
+    /// times the bytes received from the client (RFC 9000 §8.1).
     #[snafu(display("the link could not send the refusal"))]
     Send {
-        /// The input with its registration.
-        input: H,
-        /// The transport's failure.
+        /// Why the link did not send.
         source: S,
     },
 }
 
-/// No Retry was sent. The host gets its input `H` back with its registration.
+/// The Retry was not sent. A failure before the packet was given to the link
+/// returns the host's input `H` with its registration.
 pub enum RetryError<H, S> {
     /// The token component cannot bind a token to the peer, so a token
     /// cannot be checked against it.
@@ -272,10 +292,10 @@ pub enum RetryError<H, S> {
         /// Why the packet cannot be encoded.
         source: EncodeStatelessRetryError,
     },
-    /// The link failed to send the Retry.
+    /// The link failed to send the Retry. That does not mean that nothing was
+    /// sent, so the attempt ended: a client takes one Retry only (RFC 9000
+    /// §17.2.5.2), and another could exceed the amplification limit.
     Send {
-        /// The original input with its registration.
-        input: H,
         /// Why the link did not send.
         source: S,
     },
@@ -301,10 +321,7 @@ impl<H, S: fmt::Debug> fmt::Debug for RetryError<H, S> {
                 .debug_struct("Encode")
                 .field("source", source)
                 .finish_non_exhaustive(),
-            Self::Send { source, .. } => f
-                .debug_struct("Send")
-                .field("source", source)
-                .finish_non_exhaustive(),
+            Self::Send { source } => f.debug_struct("Send").field("source", source).finish(),
         }
     }
 }
@@ -334,7 +351,7 @@ impl<H, S: core::error::Error + 'static> core::error::Error for RetryError<H, S>
             Self::EndpointClosed { source, .. } => Some(source),
             Self::Random { source, .. } => Some(source),
             Self::Encode { source, .. } => Some(source),
-            Self::Send { source, .. } => Some(source),
+            Self::Send { source } => Some(source),
         }
     }
 }

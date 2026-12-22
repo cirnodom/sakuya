@@ -196,7 +196,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> ReceivingConnection<E, S,
     ///
     /// # Errors
     ///
-    /// A send failure or insufficient amplification allowance returns this connection.
+    /// An insufficient amplification allowance returns this connection. A
+    /// failed send ends the attempt.
     pub async fn refuse(
         self,
         close: sakuya_stream_v1::connection::TransportImmediateClose,
@@ -208,7 +209,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> ReceivingConnection<E, S,
     ///
     /// # Errors
     ///
-    /// A failed Retry returns the original connection.
+    /// [`RetryError`]. Every failure before the packet was given to the link
+    /// returns the original connection. A failed send ends the attempt.
     pub async fn retry(self) -> Result<(), RetryError<Self, <LinkOf<E> as Link>::SendError>> {
         reply::retry::<E, _>(self).await
     }

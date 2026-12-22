@@ -1,6 +1,7 @@
 //! An unclaimed datagram stays with the consumer until it decides its fate.
 
 mod attempt;
+mod replies;
 mod stopped;
 
 use super::*;
@@ -8,6 +9,7 @@ use crate::{
     binding::{Accepting, BindingDriver, shared::BindingShared},
     endpoint::EndpointBindingDriver,
     issuer::generator::ConnectionIdLimits,
+    memory_link::MemoryPeer,
     stateless_check::StatelessResponse,
     unmatched::queue::{InitialQueue, PendingInitial, queued},
 };
@@ -72,6 +74,8 @@ impl VersionRecognizer for Recognizer {
 struct Routing {
     domain: Arc<Domain<RoutingChoices>>,
     link: LinkOf<RoutingChoices>,
+    /// The far end of `link`.
+    far: MemoryPeer,
     driver: Option<Driver>,
 }
 
@@ -133,7 +137,7 @@ impl Routing {
         declarations: BindingDeclarations,
     ) -> Self {
         let registration = domain.next_registration(binding.id().clone());
-        let (member, _) = MemoryLink::new(4433, ([192, 0, 2, 7], 50000).into(), binding.id());
+        let (member, far) = MemoryLink::new(4433, ([192, 0, 2, 7], 50000).into(), binding.id());
         let shared = Arc::new(BindingShared::registered(
             binding,
             registration.clone(),
@@ -146,6 +150,7 @@ impl Routing {
         Self {
             domain,
             link,
+            far,
             driver: Some(driver),
         }
     }
