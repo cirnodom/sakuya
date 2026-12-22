@@ -821,7 +821,9 @@ pub enum DropReason {
     /// the first Initial packet that opened from the peer: a client must
     /// discard it (RFC 9000 §7.2), and a server's is from another
     /// connection attempt, which routing gives the connection when it was
-    /// sent to one of this side's connection IDs.
+    /// sent to one of this side's connection IDs. Before one opened, a
+    /// server compares the packets of a datagram with its first long header
+    /// packet.
     OtherSourceConnectionId {
         /// The packet's Source Connection ID.
         scid: ConnectionId,

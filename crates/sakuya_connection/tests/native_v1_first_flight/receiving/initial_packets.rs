@@ -456,7 +456,7 @@ fn a_server_sends_with_the_source_connection_id_of_the_first_initial_packet_that
 /// The endpoint registers the attempt by the source of the first packet, and
 /// tells its later datagrams by it.
 #[test]
-fn an_initial_packet_of_another_source_after_the_first_packet_of_a_datagram_is_ignored() {
+fn packets_of_another_source_than_the_first_of_their_datagram_are_dropped() {
     let (mut server, routing, link) = server();
     let outer = Outer::new();
     let keys = PacketKeys::new();
@@ -468,6 +468,19 @@ fn an_initial_packet_of_another_source_after_the_first_packet_of_a_datagram_is_i
             .unwrap()
             .unwrap()
     };
+    let of_other_source = || -> Vec<EncryptionLevel> {
+        events::recorded(Role::Server)
+            .into_iter()
+            .filter_map(|event| match event {
+                events::Recorded::Dropped { level, reason }
+                    if reason == "OtherSourceConnectionId" =>
+                {
+                    level
+                }
+                _ => None,
+            })
+            .collect()
+    };
     let other = initial(
         cid(&[0xaa; 8]),
         1,
@@ -477,9 +490,16 @@ fn an_initial_packet_of_another_source_after_the_first_packet_of_a_datagram_is_i
     );
     let mut corrupt = padded_initial(0, PING, &keys.client_initial).to_vec();
     *corrupt.last_mut().unwrap() ^= 1;
+    let mut corrupt_other = other.to_vec();
+    *corrupt_other.last_mut().unwrap() ^= 1;
     let early = zero_rtt(PING, &keys.client_initial);
-    for (first, at) in [(corrupt.as_slice(), 5), (early.as_ref(), 6)] {
-        let datagram = Bytes::from([first, other.as_ref()].concat());
+    let mut dropped = Vec::new();
+    for (first, second, level, at) in [
+        (&corrupt[..], &other[..], EncryptionLevel::Initial, 5),
+        (&early[..], &other[..], EncryptionLevel::Initial, 6),
+        (&corrupt_other[..], &early[..], EncryptionLevel::ZeroRtt, 7),
+    ] {
+        let datagram = Bytes::from([first, second].concat());
         poll_after(&mut server, &outer, &routing, &link, datagram, ms(at));
         assert_eq!(
             received(),
@@ -487,20 +507,21 @@ fn an_initial_packet_of_another_source_after_the_first_packet_of_a_datagram_is_i
             "at {at} ms: {:?}",
             events::recorded(Role::Server)
         );
-        assert_drop(EncryptionLevel::Initial, "OtherSourceConnectionId");
+        dropped.push(level);
+        assert_eq!(of_other_source(), dropped, "at {at} ms");
         assert_eq!(peer(&mut server), None);
     }
 
     let good = padded_initial(2, PING, &keys.client_initial);
     let datagram = Bytes::from([early.as_ref(), good.as_ref()].concat());
-    poll_after(&mut server, &outer, &routing, &link, datagram, ms(7));
+    poll_after(&mut server, &outer, &routing, &link, datagram, ms(8));
     assert_eq!(received(), [(EncryptionLevel::Initial, 2)]);
     assert_eq!(peer(&mut server), Some(cid(&CLIENT_CID)));
 
     // once the source is chosen, it decides instead of the first packet
     let good = padded_initial(3, PING, &keys.client_initial);
     let datagram = Bytes::from([other.as_ref(), good.as_ref()].concat());
-    poll_after(&mut server, &outer, &routing, &link, datagram, ms(8));
+    poll_after(&mut server, &outer, &routing, &link, datagram, ms(9));
     let expected = [2, 3].map(|number| (EncryptionLevel::Initial, number));
     assert_eq!(received(), expected);
 }
