@@ -18,8 +18,8 @@
 //!   the handshake included ([RFC 9000 §5.1.1]).
 //! - A connection with a zero-length local connection ID issues none
 //!   ([RFC 9000 §5.1.1, §18.2]).
-//! - A RETIRE_CONNECTION_ID frame with a sequence number never issued, or
-//!   one received with a zero-length local connection ID, is a
+//! - A RETIRE_CONNECTION_ID frame with a sequence number greater than any
+//!   sent to the peer, or one received with a zero-length local connection ID, is a
 //!   PROTOCOL_VIOLATION ([RFC 9000 §19.16]).
 //! - The NEW_CONNECTION_ID frame of a connection ID waits to be sent, and
 //!   waits again when it is declared lost while the connection ID is not
@@ -245,8 +245,11 @@ where
 /// each is a PROTOCOL_VIOLATION.
 #[derive(Debug, Snafu, Clone, Copy, PartialEq, Eq)]
 pub enum RetiredByPeerViolationError {
-    /// It retires a sequence number this side never issued.
-    #[snafu(display("RETIRE_CONNECTION_ID retires sequence number {sequence}, never issued"))]
+    /// It retires a sequence number greater than any this side sent to the
+    /// peer; one issued whose frame was not written yet is among them.
+    #[snafu(display(
+        "RETIRE_CONNECTION_ID retires sequence number {sequence}, never sent to the peer"
+    ))]
     NotIssued {
         /// The sequence number.
         sequence: u64,
@@ -397,13 +400,18 @@ enum Disclosure {
 /// and issues one more whenever the peer retires one. A connection ID the
 /// peer retired stays registered for three probe timeouts, so that packets
 /// already sent with it still reach the connection, then its registration
-/// is dropped. It never sends Retire Prior To and does not rotate. With a
+/// is dropped. While [`REGISTERED_LIMIT`](Self::REGISTERED_LIMIT) are
+/// registered, those the peer retired included, it issues no more until
+/// registrations are dropped, however fast the peer retires. It never sends Retire Prior To and does not rotate. With a
 /// zero-length local connection ID it issues nothing.
 #[derive(Debug)]
 pub struct SequenceMapLocalConnectionIdStrategy<R, I> {
     /// `None` with a zero-length local connection ID.
     issued: Option<BTreeMap<u64, Issued<R, I>>>,
     next_sequence: u64,
+    /// Every sequence number sent to the peer is below it: those of the
+    /// handshake, and those whose frame was written at least once.
+    disclosed_end: u64,
     peer_limit: u64,
     confirmed: bool,
     stopped: Option<ConnectionIdGenerationError>,
@@ -439,6 +447,8 @@ impl<R, I: Ord + Copy + Add<Duration, Output = I>> SequenceMapLocalConnectionIdS
         Self {
             issued,
             next_sequence,
+            // the handshake disclosed all there is so far
+            disclosed_end: next_sequence,
             peer_limit: 2,
             confirmed: false,
             stopped: None,
@@ -453,6 +463,12 @@ impl<R, I: Ord + Copy + Add<Duration, Output = I>> SequenceMapLocalConnectionIdS
 
     /// The most connection IDs it keeps issued: 4.
     pub const DEFAULT_ACTIVE_LIMIT: u64 = 4;
+
+    /// The most connection IDs it keeps registered: 12, those the peer
+    /// retired within the last three probe timeouts included. It leaves room
+    /// for eight retired beside [`DEFAULT_ACTIVE_LIMIT`](Self::DEFAULT_ACTIVE_LIMIT)
+    /// active ones; the number is an estimate, not measured.
+    pub const REGISTERED_LIMIT: usize = 12;
 
     /// The connection IDs issued and not retired by the peer, in order.
     pub fn active(&self) -> impl Iterator<Item = (u64, NonEmptyCid)> + '_ {
@@ -475,7 +491,8 @@ impl<R, I: Ord + Copy + Add<Duration, Output = I>> SequenceMapLocalConnectionIdS
         self.stopped
     }
 
-    /// Issues up to the target or the first generation failure; whether it issued any.
+    /// Issues up to the target, the limit of registrations or the first
+    /// generation failure; whether it issued any.
     fn top_up<C>(&mut self, issuer: &mut C) -> bool
     where
         C: ConnectionIdIssuer<Registration = R>,
@@ -492,7 +509,10 @@ impl<R, I: Ord + Copy + Add<Duration, Output = I>> SequenceMapLocalConnectionIdS
             .filter(|each| each.deregister_at.is_none())
             .count() as u64;
         let before = active;
-        while active < target && VarInt::try_from(self.next_sequence).is_ok() {
+        while active < target
+            && issued.len() < Self::REGISTERED_LIMIT
+            && VarInt::try_from(self.next_sequence).is_ok()
+        {
             let new = match issuer.issue() {
                 Ok(new) => new,
                 Err(reason) => {
@@ -568,6 +588,8 @@ where
                 };
                 issued.remove(&sequence);
                 self.next_sequence = sequence;
+                // the server processed none of the frames written for it
+                self.disclosed_end = self.disclosed_end.min(sequence);
                 changed = true;
             }
         }
@@ -588,7 +610,7 @@ where
         let Some(issued) = self.issued.as_mut() else {
             return Err(RetiredByPeerViolationError::ZeroLength);
         };
-        if sequence >= self.next_sequence {
+        if sequence >= self.disclosed_end {
             return Err(RetiredByPeerViolationError::NotIssued { sequence });
         }
         // a sequence number no longer in the map was retired before and
@@ -615,7 +637,9 @@ where
             .min()
     }
 
-    fn on_deadline<C>(&mut self, _: &mut C, now: I) -> bool
+    /// It drops the registrations due, and issues what their number held
+    /// back.
+    fn on_deadline<C>(&mut self, issuer: &mut C, now: I) -> bool
     where
         C: ConnectionIdIssuer<Registration = R>,
     {
@@ -624,7 +648,8 @@ where
         };
         let before = issued.len();
         issued.retain(|_, each| each.deregister_at.is_none_or(|at| at > now));
-        issued.len() != before
+        let dropped = issued.len() != before;
+        self.top_up(issuer) || dropped
     }
 
     /// A connection ID the peer retired is not disclosed again.
@@ -671,6 +696,7 @@ impl<R, I> SequenceMapLocalConnectionIdStrategy<R, I> {
             return false;
         };
         issued.disclosure = Disclosure::InFlight;
+        self.disclosed_end = self.disclosed_end.max(sequence + 1);
         true
     }
 

@@ -63,12 +63,7 @@ fn written(strategy: &mut Strategy) -> Vec<u64> {
         .map(|disclosure| disclosure.sequence())
         .collect();
     for sequence in &waiting {
-        let issued = strategy
-            .issued
-            .as_mut()
-            .and_then(|issued| issued.get_mut(sequence))
-            .expect("a waiting disclosure is issued");
-        issued.disclosure = Disclosure::InFlight;
+        assert!(strategy.mark_written(*sequence), "it waits to be written");
     }
     waiting
 }
@@ -219,8 +214,9 @@ fn a_retired_one_is_replaced_and_deregistered_after_three_probe_timeouts() {
 }
 
 #[test]
-fn retiring_what_was_never_issued_or_its_own_destination_is_a_violation() {
+fn retiring_what_was_never_sent_or_its_own_destination_is_a_violation() {
     let (mut strategy, mut issuer) = confirmed(8);
+    assert_eq!(written(&mut strategy), [1, 2, 3]);
     let pto = Duration::from_millis(100);
     let other = ConnectionId::new(&[9; 8]).unwrap();
     assert_eq!(
@@ -232,6 +228,68 @@ fn retiring_what_was_never_issued_or_its_own_destination_is_a_violation() {
         local(&mut strategy).on_retired_by_peer(&mut issuer, 2, &own, pto, pto),
         Err(RetiredByPeerViolationError::RetiresItsPacketsDestination { sequence: 2 })
     );
+}
+
+/// The peer can retire only what it was sent: a connection ID issued whose
+/// frame was not written yet is as one never issued, and one whose frame was
+/// lost is not.
+#[test]
+fn retiring_what_was_issued_but_not_sent_is_a_violation() {
+    let (mut strategy, mut issuer) = confirmed(8);
+    let pto = Duration::from_millis(100);
+    let other = ConnectionId::new(&[9; 8]).unwrap();
+    assert!(strategy.mark_written(1));
+    assert!(strategy.mark_written(2));
+    assert_eq!(
+        local(&mut strategy).on_retired_by_peer(&mut issuer, 3, &other, pto, pto),
+        Err(RetiredByPeerViolationError::NotIssued { sequence: 3 })
+    );
+    strategy.on_lost(2);
+    assert_eq!(
+        local(&mut strategy).on_retired_by_peer(&mut issuer, 2, &other, pto, pto),
+        Ok(true)
+    );
+}
+
+/// The peer retires each connection ID as soon as it gets it: twelve stay
+/// registered, and issuing goes on once the first registrations are dropped.
+#[test]
+fn a_peer_that_keeps_retiring_waits_once_twelve_are_registered() {
+    let (mut strategy, mut issuer) = confirmed(8);
+    let pto = Duration::from_millis(100);
+    let start = Duration::from_secs(1);
+    let other = ConnectionId::new(&[99; 8]).unwrap();
+    let mut now = start;
+    let mut retired = 0;
+    loop {
+        let sent = written(&mut strategy);
+        if sent.is_empty() {
+            break;
+        }
+        for sequence in sent {
+            now += Duration::from_millis(1);
+            local(&mut strategy)
+                .on_retired_by_peer(&mut issuer, sequence, &other, now, pto)
+                .unwrap();
+            retired += 1;
+        }
+    }
+    let registered = |strategy: &Strategy| {
+        (0..100)
+            .filter(|&each| strategy.is_registered(each))
+            .count()
+    };
+    assert_eq!(retired, 11, "all but that of the handshake");
+    assert_eq!(registered(&strategy), Strategy::REGISTERED_LIMIT);
+    assert_eq!(active(&strategy), [0]);
+
+    let first = LocalConnectionIdStrategy::<(), _, u8>::next_deadline(&strategy).unwrap();
+    assert_eq!(first, start + Duration::from_millis(1) + pto * 3);
+    assert!(local(&mut strategy).on_deadline(&mut issuer, first));
+    assert_eq!(active(&strategy), [0, 12], "one was dropped, one is issued");
+    assert!(local(&mut strategy).on_deadline(&mut issuer, now + pto * 3));
+    assert_eq!(active(&strategy), [0, 12, 13, 14]);
+    assert_eq!(written(&mut strategy), [12, 13, 14]);
 }
 
 #[test]
@@ -309,6 +367,7 @@ fn the_events_report_whether_the_queries_changed() {
         !local(&mut strategy).on_issuable(&mut issuer, 8),
         "already issued up to the limit"
     );
+    assert_eq!(written(&mut strategy), [1, 2, 3]);
     let pto = Duration::from_millis(100);
     let now = Duration::from_secs(1);
     let other = ConnectionId::new(&[2; 8]).unwrap();
