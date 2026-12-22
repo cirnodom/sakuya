@@ -1,7 +1,7 @@
 use super::destination::{
     AnyActiveLinkPath, DestinationFallback, SendDestination, StreamSendDestination, Unfulfilled,
 };
-use super::urgency::{SendUrgency, Urgency, UrgencyOutOfRangeError};
+use super::urgency::{SendUrgency, SetSendUrgency, Urgency, UrgencyOutOfRangeError};
 use super::{NoSendOptions, SendOptions};
 
 #[test]
@@ -24,6 +24,13 @@ fn smaller_urgency_orders_first() {
     let low = Urgency::new(6).unwrap();
     assert!(high < low);
     assert_eq!(high.urgency(), high);
+}
+
+#[test]
+fn an_urgency_is_set_as_the_send_parameter_it_is() {
+    let mut parameters = Urgency::default();
+    parameters.set_urgency(Urgency::new(1).unwrap());
+    assert_eq!(parameters.urgency(), Urgency::new(1).unwrap());
 }
 
 /// Any active link path has nothing narrower to fall back from: every

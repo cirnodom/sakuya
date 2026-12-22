@@ -28,6 +28,7 @@ use sakuya_stream_v1::receive::test_support::{
     LendFrame as _, c, close_reason, data, destroy, fix_both, reset, restrict, stream, v,
 };
 
+mod abort;
 mod accounting;
 mod boundary;
 mod completion;

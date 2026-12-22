@@ -379,6 +379,56 @@ fn reclaimed_streams_ignore_late_frames_and_grant_one_more() {
     );
 }
 
+/// The peer's streams are accepted in the order it opened them, each once;
+/// one that opened with a higher stream is accepted before any frame named
+/// it, and its first frame then finds it existing.
+#[test]
+fn peer_streams_are_accepted_once_in_the_order_opened() {
+    let mut ledger = client();
+    let server = |index| id(Initiator::Server, BIDI, index);
+    assert!(!ledger.has_peer_to_accept(BIDI));
+    assert_eq!(ledger.accept_peer(BIDI), None);
+    stream_frame(&mut ledger, server(2));
+    assert!(ledger.has_peer_to_accept(BIDI));
+    assert!(!ledger.has_peer_to_accept(UNI));
+    assert_eq!(ledger.accept_peer(BIDI), Some(server(0)));
+    assert_eq!(ledger.accept_peer(BIDI), Some(server(1)));
+    assert_eq!(
+        stream_frame(&mut ledger, server(1)),
+        IdentifiedStream::Existing
+    );
+    assert_eq!(ledger.accept_peer(BIDI), Some(server(2)));
+    assert_eq!(ledger.accept_peer(BIDI), None);
+    assert_eq!(ledger.accept_peer(UNI), None);
+    // accepting grants the peer nothing; reclaiming does, also for a stream
+    // no frame named
+    assert_eq!(ledger.max_streams(BIDI), None);
+    ledger.reclaim(server(0)).unwrap();
+    assert_eq!(ledger.max_streams(BIDI), Some(n(4)));
+    assert_eq!(
+        stream_frame(&mut ledger, server(0)),
+        IdentifiedStream::Reclaimed
+    );
+}
+
+/// A stream reclaimed before it was accepted is not accepted any more.
+#[test]
+fn a_reclaimed_stream_is_not_accepted() {
+    let mut ledger = client();
+    let server = |index| id(Initiator::Server, BIDI, index);
+    stream_frame(&mut ledger, server(0));
+    stream_frame(&mut ledger, server(1));
+    ledger.reclaim(server(0)).unwrap();
+    assert_eq!(ledger.accept_peer(BIDI), Some(server(1)));
+    assert_eq!(ledger.accept_peer(BIDI), None);
+    stream_frame(&mut ledger, server(2));
+    ledger.reclaim(server(2)).unwrap();
+    assert!(
+        !ledger.has_peer_to_accept(BIDI),
+        "only a reclaimed one is left"
+    );
+}
+
 #[test]
 fn reclaiming_local_streams_grants_nothing() {
     let mut ledger = client();
@@ -406,6 +456,7 @@ enum Op {
     OpenLocal(Directionality),
     ReceivingPartFrame(StreamId),
     SendingPartFrame(StreamId),
+    AcceptPeer(Directionality),
     Reclaim(StreamId),
     MaxStreams(Directionality, u64),
     RaisePeerLimit(Directionality),
@@ -429,6 +480,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => directionality().prop_map(Op::OpenLocal),
         4 => stream_id().prop_map(Op::ReceivingPartFrame),
         2 => stream_id().prop_map(Op::SendingPartFrame),
+        2 => directionality().prop_map(Op::AcceptPeer),
         3 => stream_id().prop_map(Op::Reclaim),
         1 => (directionality(), 0u64..12).prop_map(|(d, maximum)| Op::MaxStreams(d, maximum)),
         1 => directionality().prop_map(Op::RaisePeerLimit),
@@ -446,7 +498,8 @@ enum Phase {
 proptest! {
     /// Against a reference model: open, live and reclaimed streams never
     /// overlap, each stream is created at most once and never after it was
-    /// reclaimed, the limit for this endpoint only grows, and the limit to
+    /// reclaimed, the peer's streams are accepted once in the order they
+    /// opened, the limit for this endpoint only grows, and the limit to
     /// grant the peer is the initial one plus the reclaimed streams.
     #[test]
     fn ledger_matches_the_reference_model(
@@ -464,6 +517,11 @@ proptest! {
         let mut phases: BTreeMap<StreamId, Phase> = BTreeMap::new();
         let mut created: BTreeSet<StreamId> = BTreeSet::new();
         let mut reclaimed_peer = [0u64; 2];
+        let mut next_accepted = [0u64; 2];
+        let peer_initiator = match role {
+            Role::Client => Initiator::Server,
+            Role::Server => Initiator::Client,
+        };
         let slot = |d: Directionality| usize::from(d == UNI);
         for op in ops {
             let before = [ledger.local_limit(BIDI), ledger.local_limit(UNI)];
@@ -524,6 +582,18 @@ proptest! {
                                 .entry(id(stream.initiator(), d, lower))
                                 .or_insert(Phase::Uncreated);
                         }
+                        phases.insert(stream, Phase::Live);
+                    }
+                }
+                Op::AcceptPeer(d) => {
+                    let next = &mut next_accepted[slot(d)];
+                    let expected = (*next..ledger.peer_opened(d))
+                        .map(|index| id(peer_initiator, d, index))
+                        .find(|stream| phases[stream] != Phase::Reclaimed);
+                    prop_assert_eq!(ledger.has_peer_to_accept(d), expected.is_some());
+                    prop_assert_eq!(ledger.accept_peer(d), expected);
+                    *next = expected.map_or(ledger.peer_opened(d), |stream| stream.index() + 1);
+                    if let Some(stream) = expected {
                         phases.insert(stream, Phase::Live);
                     }
                 }

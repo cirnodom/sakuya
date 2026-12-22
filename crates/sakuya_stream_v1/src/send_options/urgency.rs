@@ -1,6 +1,7 @@
 //! The default send parameter: the urgency of [RFC 9218 §4.1]
-//! ([`Urgency`]), and what a send strategy that orders by it asks of the
-//! parameters ([`SendUrgency`]).
+//! ([`Urgency`]), what a send strategy that orders by it asks of the
+//! parameters ([`SendUrgency`]), and what a stream writer that sets it asks
+//! of them ([`SetSendUrgency`]).
 //!
 //! [RFC 9218 §4.1]: https://www.rfc-editor.org/rfc/rfc9218.html#section-4.1
 use snafu::{Snafu, ensure};
@@ -83,5 +84,21 @@ pub trait SendUrgency {
 impl SendUrgency for Urgency {
     fn urgency(&self) -> Urgency {
         *self
+    }
+}
+
+/// Send parameters whose [`Urgency`] can be set (`SetSendUrgency`), the
+/// other parameters staying as they are.
+///
+/// It is apart from [`SendUrgency`], so that parameters that derive their
+/// urgency from something else can give one without letting it be set.
+pub trait SetSendUrgency {
+    /// The data written with these parameters from now on has `urgency`.
+    fn set_urgency(&mut self, urgency: Urgency);
+}
+
+impl SetSendUrgency for Urgency {
+    fn set_urgency(&mut self, urgency: Urgency) {
+        *self = urgency;
     }
 }

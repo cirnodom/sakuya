@@ -92,6 +92,7 @@ use sakuya_wire_v1::application_error::ApplicationErrorCode;
 use sakuya_wire_v1::frame::{reset_stream::ResetStreamFrame, stream::StreamFrame};
 use snafu::ResultExt;
 
+mod abort;
 pub mod flow_control;
 pub mod read;
 pub mod stop;
@@ -218,7 +219,8 @@ enum Destruction<R, X> {
     Forced,
 }
 
-/// The reader and its result:
+/// The reader and its result; abandoning reception commits a terminal
+/// error of its own:
 ///
 /// ```text
 ///          end or terminal error                 drop

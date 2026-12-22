@@ -9,7 +9,8 @@
 //!
 //! 1. [`ReadError::ReaderDropped`] once the reader was dropped;
 //! 2. [`ReadError::LayerEnded`], once the connection closed;
-//! 3. the committed terminal result (end of stream or a terminal error);
+//! 3. the committed terminal result (end of stream or a terminal error,
+//!    [`ReadError::Abandoned`] among them);
 //! 4. [`ReadOutcome::Wait`], while the stream waits for the connection to
 //!    close after a frame violated the protocol: the read does not complete,
 //!    exactly as if no new data had arrived, and nothing wakes the reader;
@@ -32,6 +33,7 @@ use crate::receive::remote_reset::{RemoteReset, RemoteResetFacts};
 use crate::receive::termination::TerminationEvent;
 use core::fmt;
 use core::ops::Deref;
+use sakuya_wire_v1::application_error::ApplicationErrorCode;
 use snafu::Snafu;
 use std::sync::Arc;
 
@@ -110,6 +112,16 @@ pub enum ReadError<R, Lc, F: RemoteResetFacts = RemoteReset> {
         /// The closed connection.
         source: LayerEndedError<Lc>,
     },
+    /// This side abandoned reading the stream
+    /// (`StreamReceiver::abort_reading` of the package
+    /// `sakuya_stream_sets`) before a read had returned its end or a
+    /// terminal error.
+    #[snafu(display("reading the stream was abandoned with error code {code}"))]
+    Abandoned {
+        /// The code given to the operation that abandoned it. The peer may
+        /// have been asked to stop with another code, by an earlier request.
+        code: ApplicationErrorCode,
+    },
     /// The peer reset the stream.
     ///
     /// `complete` is true when every byte of `[0, final_size)` was delivered
@@ -165,6 +177,7 @@ impl<R, Lc, F: RemoteResetFacts> Clone for ReadError<R, Lc, F> {
             Self::LayerEnded { source } => Self::LayerEnded {
                 source: source.clone(),
             },
+            Self::Abandoned { code } => Self::Abandoned { code: *code },
             Self::Reset { reset, complete } => Self::Reset {
                 reset: *reset,
                 complete: *complete,

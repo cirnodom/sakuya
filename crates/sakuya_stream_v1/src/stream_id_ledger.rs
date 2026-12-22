@@ -20,7 +20,10 @@
 //!   opens every stream of its type with a lower ID ([RFC 9000 §3.2]); only
 //!   the stream the frame names is reported as created, the others are
 //!   recorded as opened and reported as created when their first frame
-//!   arrives.
+//!   arrives, unless they were accepted before.
+//! - The application takes the streams of the peer with
+//!   [`accept_peer`](StreamIdLedger::accept_peer), each once, in the order
+//!   they opened, whether a frame named them or not.
 //! - A stream whose state is no longer needed is reclaimed
 //!   ([`reclaim`](StreamIdLedger::reclaim)). Each type keeps its reclaimed
 //!   indices as ranges; a late frame for a reclaimed stream is reported so the
@@ -100,9 +103,10 @@ pub enum SendingPartFrameType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IdentifiedStream {
     /// A stream of the peer that the frame creates: its parts are to be
-    /// built now. Each stream is reported as created once.
+    /// built now. Each stream is reported as created at most once, and not
+    /// after it was accepted.
     Created,
-    /// A stream that was created before and is not reclaimed.
+    /// A stream that was created or accepted before and is not reclaimed.
     Existing,
     /// A stream that was reclaimed; the frame is to be ignored.
     Reclaimed,
@@ -141,7 +145,10 @@ struct PeerStreams {
     initial_limit: StreamCount,
     /// How many were reclaimed.
     reclaimed_count: u64,
-    /// The open indices that no frame has named yet.
+    /// The next index to accept: the ones below it were accepted, or
+    /// reclaimed before they could be.
+    next_accepted: u64,
+    /// The open indices that no frame has named and that were not accepted.
     uncreated: IndexRanges,
     reclaimed: IndexRanges,
 }
@@ -153,6 +160,7 @@ impl PeerStreams {
             limit,
             initial_limit: limit,
             reclaimed_count: 0,
+            next_accepted: 0,
             uncreated: IndexRanges::default(),
             reclaimed: IndexRanges::default(),
         }
@@ -361,6 +369,43 @@ impl StreamIdLedger {
         self.identify(stream_id)
     }
 
+    /// Takes the next stream of `directionality` that the peer opened and
+    /// that was not accepted yet, in the order of their IDs, which is the
+    /// order they opened in; `None` when there is none.
+    ///
+    /// A stream that opened together with a higher one is accepted before any
+    /// frame names it. It counts as created from then on: whoever accepts it
+    /// builds the parts no frame has built, and its first frame finds it
+    /// [`Existing`](IdentifiedStream::Existing). A stream reclaimed before it
+    /// was accepted is passed over. Accepting does not raise the limit
+    /// granted to the peer; reclaiming does.
+    pub fn accept_peer(&mut self, directionality: Directionality) -> Option<StreamId> {
+        let initiator = initiator(self.role.peer());
+        let streams = self.peer.get_mut(directionality);
+        while streams.next_accepted < streams.opened {
+            let index = streams.next_accepted;
+            streams.next_accepted += 1;
+            if streams.reclaimed.contains(index) {
+                continue;
+            }
+            streams.uncreated.remove(index);
+            // invariant: `index` is below the number of open streams, at
+            // most 2^60, so it is a stream index.
+            let Ok(id) = StreamId::new(initiator, directionality, index) else {
+                unreachable!("the index of an open stream is a stream index");
+            };
+            return Some(id);
+        }
+        None
+    }
+
+    /// Whether [`accept_peer`](Self::accept_peer) has a stream of
+    /// `directionality` to give now.
+    pub fn has_peer_to_accept(&self, directionality: Directionality) -> bool {
+        let streams = self.peer.get(directionality);
+        (streams.next_accepted..streams.opened).any(|index| !streams.reclaimed.contains(index))
+    }
+
     /// Records that the state of `stream_id` is no longer needed. Later
     /// frames for it are reported as [`IdentifiedStream::Reclaimed`]; for a
     /// stream of the peer, the limit to grant grows by one.
@@ -420,8 +465,8 @@ impl StreamIdLedger {
         self.peer.get(directionality).limit
     }
 
-    /// How many streams of `directionality` of the peer are open, created by
-    /// a frame or not.
+    /// How many streams of `directionality` the peer has opened, named by a
+    /// frame or not, reclaimed ones included.
     pub fn peer_opened(&self, directionality: Directionality) -> u64 {
         self.peer.get(directionality).opened
     }
@@ -708,7 +753,8 @@ pub enum ReclaimError {
         /// The stream.
         stream_id: StreamId,
     },
-    /// The stream of the peer is open, but no frame has created it.
+    /// The stream of the peer is open, but no frame has created it and it was
+    /// not accepted.
     #[snafu(display("stream {stream_id} was never created"))]
     NotCreated {
         /// The stream.

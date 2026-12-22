@@ -369,6 +369,10 @@ enum Op {
     StopSent {
         stream: usize,
     },
+    AbortReading {
+        stream: usize,
+        code: u32,
+    },
     ReaderDropped {
         stream: usize,
     },
@@ -413,6 +417,8 @@ fn op() -> impl Strategy<Value = Op> {
         6 => (stream.clone(), 0usize..40).prop_map(|(stream, room)| Op::ReadInto { stream, room }),
         2 => (stream.clone(), 1u32..3).prop_map(|(stream, code)| Op::Stop { stream, code }),
         2 => stream.clone().prop_map(|stream| Op::StopSent { stream }),
+        1 => (stream.clone(), 1u32..3)
+            .prop_map(|(stream, code)| Op::AbortReading { stream, code }),
         1 => stream.clone().prop_map(|stream| Op::ReaderDropped { stream }),
         1 => stream.clone().prop_map(|stream| Op::ConnectionClosed { stream }),
         1 => (stream.clone(), 0u64..400).prop_map(|(stream, limit)| Op::OpenLimit { stream, limit }),
@@ -524,6 +530,7 @@ enum Expected {
         reset: Facts,
         complete: bool,
     },
+    Abandoned(ApplicationErrorCode),
     Local {
         cause: LocalCause,
         reason: u32,
@@ -546,6 +553,7 @@ fn observed(error: ReadError<u32, TestCloseCause, Facts>) -> Expected {
         ReadError::ReaderDropped => Expected::ReaderDropped,
         ReadError::LayerEnded { source } => Expected::ConnectionClosed(source),
         ReadError::Reset { reset, complete } => Expected::Reset { reset, complete },
+        ReadError::Abandoned { code } => Expected::Abandoned(code),
         ReadError::BufferDestroyed {
             reason,
             trigger,
@@ -1219,6 +1227,22 @@ fn step(
                     assert!(actual.is_ok());
                     model.stop = Stop::Sent(value);
                     model.event(TerminationEvent::StopSent);
+                }
+            }
+        }
+        Op::AbortReading {
+            stream,
+            code: value,
+        } => {
+            receivers[stream].abort_reading(code(value));
+            let model = &mut models[stream];
+            if !model.closed() {
+                if model.stop == Stop::None && model.stop_not_needed().is_none() {
+                    model.stop = Stop::Pending(value);
+                    model.event(TerminationEvent::StopRequested);
+                }
+                if model.reading == Reading::Open {
+                    model.commit_error(Expected::Abandoned(code(value)));
                 }
             }
         }

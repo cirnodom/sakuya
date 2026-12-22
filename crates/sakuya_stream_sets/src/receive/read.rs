@@ -8,7 +8,8 @@
 //!
 //! 1. [`ReadError::ReaderDropped`] once the reader was dropped;
 //! 2. [`ReadError::LayerEnded`], once the connection closed;
-//! 3. the committed terminal result (end of stream or a terminal error);
+//! 3. the committed terminal result (end of stream or a terminal error,
+//!    [`ReadError::Abandoned`] among them);
 //! 4. [`ReadOutcome::Wait`], while the stream waits for the connection to
 //!    close after a frame violated the protocol: the read does not complete,
 //!    exactly as if no new data had arrived, and nothing wakes the reader;
@@ -221,7 +222,10 @@ where
 
     /// Commits a terminal error and destroys the receive buffer in the same
     /// operation.
-    fn commit_error(&mut self, error: ReadError<C::Reason, Lc, F>) -> ReadError<C::Reason, Lc, F> {
+    pub(super) fn commit_error(
+        &mut self,
+        error: ReadError<C::Reason, Lc, F>,
+    ) -> ReadError<C::Reason, Lc, F> {
         self.reading = Reading::Committed(Committed::Error(error.clone()));
         self.destroy_buffer(Destruction::Forced);
         self.notify_termination(TerminationEvent::ReadResultCommitted);
