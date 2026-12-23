@@ -109,6 +109,32 @@ fn the_burst_follows_the_rate_up_to_the_limit() {
 }
 
 #[test]
+fn the_burst_holds_a_datagram_without_an_initial_window() {
+    let config = TokenBucketPacerConfig::new(
+        ms(1),
+        InitialWindow::new(0, 0),
+        NonZeroUsize::new(256).unwrap(),
+        Ratio::literal(5, 4),
+    )
+    .unwrap();
+    let mut pacer = TokenBucketPacer::new(config);
+    // 1.25 × 2400 / 333 ms: 18 bytes in 2 ms.
+    let slow = PacingInput {
+        window: 2400,
+        smoothed_rtt: ms(333),
+        ..input()
+    };
+    pacer.refill(ms(0), slow);
+    assert_eq!(pacer.allowance(), 1200);
+    pacer.on_charged(1200);
+    let release = pacer.next_release().expect("an empty bucket holds back");
+    assert_eq!(release, micros(133_200));
+    pacer.refill(release, slow);
+    assert_eq!(pacer.allowance(), 1200);
+    assert_eq!(pacer.next_release(), None);
+}
+
+#[test]
 fn a_zero_rtt_does_not_hold_anything_back() {
     let mut pacer = pacer();
     let instant = PacingInput {

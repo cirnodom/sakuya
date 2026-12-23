@@ -232,7 +232,8 @@ impl TokenBucketPacerConfig {
     /// `timer_granularity` is the precision of the clock's timers;
     /// `initial_window` is the controller's, the least burst the pacer
     /// allows; `max_burst_datagrams` the most; `gain` the multiple of the
-    /// window paced out per smoothed RTT.
+    /// window paced out per smoothed RTT. The burst is never less than one
+    /// maximum datagram, even with an initial window of no datagrams.
     ///
     /// # Errors
     ///
@@ -279,7 +280,8 @@ impl TokenBucketPacerConfig {
         }
     }
 
-    /// The initial window, the least burst allowed.
+    /// The initial window, the least burst allowed unless it has no
+    /// datagrams.
     pub const fn initial_window(&self) -> InitialWindow {
         self.initial_window
     }
@@ -288,7 +290,9 @@ impl TokenBucketPacerConfig {
     /// granularities, at least the initial window and at most
     /// `max_burst_datagrams` datagrams (RFC 9002 §7.7: bursts SHOULD stay
     /// within the initial window, and MAY be larger where the path is
-    /// known to absorb them).
+    /// known to absorb them). It is never less than one maximum datagram,
+    /// even with an initial window of no datagrams: otherwise a datagram
+    /// that has to be expanded to 1200 bytes could wait for good.
     fn burst_limit(&self, input: &PacingInput) -> usize {
         let paced_window = self.gain.of_bytes(input.window);
         let two_granularities = self.timer_granularity.saturating_mul(2).as_nanos();
@@ -299,6 +303,7 @@ impl TokenBucketPacerConfig {
             });
         from_rate
             .max(self.initial_window.bytes(input.max_datagram_size))
+            .max(input.max_datagram_size)
             .min(
                 self.max_burst_datagrams
                     .get()
@@ -363,8 +368,11 @@ where
 {
     fn next_release(&self) -> Option<I> {
         let (refilled_at, input) = self.refilled?;
-        let wanted = input.max_datagram_size.min(self.config.burst_limit(&input));
-        let missing = wanted.checked_sub(self.tokens).filter(|bytes| *bytes > 0)?;
+        // the burst limit is at least this
+        let missing = input
+            .max_datagram_size
+            .checked_sub(self.tokens)
+            .filter(|bytes| *bytes > 0)?;
         let rate_window = self.config.gain.of_bytes(input.window) as u128;
         // The time to earn `missing` bytes, rounded up:
         // missing × smoothed_rtt / (gain × window).
