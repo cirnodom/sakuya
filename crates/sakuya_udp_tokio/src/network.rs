@@ -159,14 +159,14 @@ impl<L: NetworkListener> Network<L> {
     /// the interfaces could not be read again: then it tries that.
     pub(crate) fn refresh(&self) {
         if self.watch.has_reports() || self.outdated.load(Ordering::Relaxed) {
-            self.take_reports(NetworkWatch::take);
+            self.take_reports(NetworkWatch::take, None);
         }
     }
 
     /// Takes in what the system has reported, also what the runtime has not
     /// seen arrive yet.
     pub(crate) fn catch_up(&self) {
-        self.take_reports(NetworkWatch::take_now);
+        self.take_reports(NetworkWatch::take_now, None);
     }
 
     /// Reads everything again, whether or not a report says that something
@@ -179,10 +179,18 @@ impl<L: NetworkListener> Network<L> {
         self.catch_up();
     }
 
-    fn take_reports(&self, take: fn(&NetworkWatch) -> Option<Report>) {
+    /// Takes in what `take` gives, and reads everything again if that is needed. With
+    /// `due`, it always reads, but does nothing at all if there have been more reads
+    /// than that.
+    fn take_reports(&self, take: fn(&NetworkWatch) -> Option<Report>, due: Option<u64>) {
         let change = {
             let mut interfaces = self.interfaces();
-            let mut missed = self.outdated.load(Ordering::Relaxed);
+            // Looked at under the lock that is held through a read: of those who come
+            // for the same one, the others find it done.
+            if due.is_some_and(|count| lock(&self.reads).count != count) {
+                return;
+            }
+            let mut missed = due.is_some() || self.outdated.load(Ordering::Relaxed);
             let mut change = Change::Nothing;
             let mut take = take;
             loop {
@@ -228,6 +236,8 @@ impl<L: NetworkListener> Network<L> {
     fn read_all(&self) -> io::Result<Vec<Update>> {
         #[cfg(test)]
         if self.reads_fail.load(Ordering::Relaxed) {
+            // As long as a read of many interfaces takes.
+            std::thread::sleep(Duration::from_millis(50));
             return Err(io::ErrorKind::Other.into());
         }
         self.watch.read_all()
@@ -339,15 +349,13 @@ impl<L: NetworkListener> Network<L> {
             // Where the last read failed, this leaves the next one to its time: not
             // every wait is to do one.
             if self.watch.has_reports() {
-                self.take_reports(NetworkWatch::take);
+                self.take_reports(NetworkWatch::take, None);
             }
             match select(pin!(self.watch.readable()), pin!(self.read_is_due(clock))).await {
                 Either::Left(((), _)) => {}
+                // Of the waits that slept for the same read, one does it.
                 Either::Right((count, _)) => {
-                    // Of the waits that slept for the same read, one does it.
-                    if lock(&self.reads).count == count {
-                        self.read_again();
-                    }
+                    self.take_reports(NetworkWatch::take_now, Some(count));
                 }
             }
         }

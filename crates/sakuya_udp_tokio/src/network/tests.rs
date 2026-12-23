@@ -179,3 +179,26 @@ fn waits_that_are_made_anew_do_not_put_the_next_read_off() {
         }
     });
 }
+
+#[test]
+fn one_wait_reads_again_for_those_on_other_threads_too() {
+    let runtime = runtime();
+    let _in_runtime = runtime.enter();
+    let network = Network::open().expect("the interfaces are read");
+    let count = fail_to_read(&network);
+    let waits = 8;
+    std::thread::scope(|scope| {
+        for _ in 0..waits {
+            scope.spawn(|| {
+                self::runtime().block_on(async {
+                    let wait = network.during(&TokioClock, pending::<()>());
+                    let elapsed = timeout(READ_AGAIN_AFTER * 3 / 2, wait).await;
+                    assert!(elapsed.is_err());
+                });
+            });
+        }
+    });
+    let more = lock(&network.reads).count - count;
+    // One, and one for each report that comes meanwhile.
+    assert!((1..waits / 2).contains(&more), "{more}");
+}
