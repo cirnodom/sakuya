@@ -583,6 +583,8 @@ crate::v1::input::driver::__v1_branch_tree! {
             ]>>>];
         layers_probe_timeout_notices => [EachChild<PacketNumbers, PendingProbePings,
             EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>>];
+        // The positions below count the branches before this one.
+        shared_send_inputs_changed => [At<PendingProbePings, Defer<SharedSendInputsChanged>>];
     }
 }
 

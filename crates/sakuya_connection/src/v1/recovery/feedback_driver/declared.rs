@@ -23,7 +23,7 @@ use nitori_hetero::{
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
     factory::LendCongestion, packet_number_space::PacketNumberSpaceKind, pmtu::PmtuPolicy,
-    send_journals::SendJournals,
+    rtt::RttEstimator as _, send_journals::SendJournals,
 };
 
 use crate::{
@@ -37,6 +37,7 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
         advancing::cancel_driver::HandshakeCancellation,
+        close::CloseReasonRecord,
         close_request::DatagramAcceptance,
         component_events::{AckPendingChanged, PacketsLost, PmtuConcluded},
         connection_ids::PathDestinationConnectionIdsOf,
@@ -48,6 +49,7 @@ use crate::{
         },
         key_phase::KeyPhaseNumbers,
         loss_detection::driver::RecoveryLossDetection,
+        pto::driver::RecoveryThresholds,
         send::{PendingProbePings, SendTypes},
         send_planning::{
             ComponentPublishing, DriverLinkPathPlannerOf, HostSendStrategyTypes, PublisherOf,
@@ -70,12 +72,15 @@ use crate::{
 use super::{
     LostPacketContents, PacketLossReport, ProbePingsChanged,
     early_return::{ActiveLinkPaths, ReturnPathContents, gives_way, hand_back_all_unacknowledged},
-    return_ending_records,
+    lost_record_retention, return_ending_records, return_unwatched_records,
 };
 use crate::v1::recovery::{
-    CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf,
+    CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
+    driver::RecoveryRtt,
     pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
-    timeout_driver::{ProbePlan, ProbeRequested, TimedLosses, TimedPacketsLost},
+    timeout_driver::{
+        ProbePlan, ProbeRequested, RecoveryPeerLimits, TimedLosses, TimedPacketsLost,
+    },
 };
 
 /// Feedback whose summary remains in a packet journal.
@@ -204,6 +209,13 @@ pub struct FillProbeDatagrams<T, P, Q, Own, Tokens, Extra = NoAdditionalFeedback
 /// Return an ending link's outstanding records and release their ECN credit.
 #[doc(hidden)]
 pub struct ReturnEndingLinkPackets<T, P, Q, Own, Tokens, Extra = NoAdditionalFeedback>(
+    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens, Extra>>,
+);
+
+/// Declare lost what an ending recovery layer still watches. The layer can
+/// have moved from the link path that sent it, which stays.
+#[doc(hidden)]
+pub struct ReturnEndingRecoveryPackets<T, P, Q, Own, Tokens, Extra = NoAdditionalFeedback>(
     PhantomData<FeedbackTypes<T, P, Q, Own, Tokens, Extra>>,
 );
 
@@ -491,6 +503,58 @@ macro_rules! recovery_feedback {
                 let (at, steps) = steps.next(|clock| clock.now());
                 steps.next(|list_pat![journals, mut report]| {
                     hand_back_all_unacknowledged(&mut journals.spaces, at, |contents| {
+                        report.report(contents);
+                    });
+                });
+            }
+        }
+
+        feedback_reaction! {
+            [ReturnEndingRecoveryPackets];
+            [nitori_driver::react::NodeEnding<kind::Recovery<T, P>>];
+            [$($bounds)+];
+            [SequentialNeeds<List![
+                List![
+                    Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+                    Clock<<T as ConnectionChoices>::Clock>,
+                    Ref<RecoveryThresholds>,
+                    Ref<RecoveryPeerLimits>,
+                    Ref<RecoveryRtt<RttOf<T, P>>>,
+                    Ref<RecoveryLossDetection<T, P>>,
+                ],
+                List![
+                    Mut<PathSendJournalsOf<T, P>>,
+                    Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra>>,
+                ],
+            ]>];
+            fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+                let ((at, packets), steps) = steps.next(
+                    |list_pat![close_reason, clock, thresholds, peer, rtt, detections]| {
+                        let at = clock.now();
+                        // A closing connection sends nothing of it again. The
+                        // recovery layers end before the open phase does.
+                        if close_reason.is_written() {
+                            return (at, Vec::new());
+                        }
+                        let estimate = rtt.0.estimate();
+                        let mut packets = Vec::new();
+                        for space in PacketNumberSpaceKind::ALL {
+                            let Some(detection) = detections.0.get(space) else {
+                                continue;
+                            };
+                            let retain_until =
+                                at + lost_record_retention(&estimate, thresholds, *peer, space);
+                            packets.extend(
+                                detection
+                                    .outstanding()
+                                    .map(|packet| (space, packet.number, retain_until)),
+                            );
+                        }
+                        (at, packets)
+                    },
+                );
+                steps.next(|list_pat![journals, mut report]| {
+                    return_unwatched_records(&mut journals.spaces, packets, at, |contents| {
                         report.report(contents);
                     });
                 });

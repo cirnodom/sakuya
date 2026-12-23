@@ -201,7 +201,7 @@ pub use crate::v1::{
     recovery::{
         feedback_driver::{
             FillProbeDatagrams, ReturnEndedSendSideContents, ReturnEndingLinkPackets,
-            ReturnPathContentsInPlace, ReturnTimedPacketLosses,
+            ReturnEndingRecoveryPackets, ReturnPathContentsInPlace, ReturnTimedPacketLosses,
         },
         held_charges_driver::ReleaseEndingLinkCharges,
         pacing_driver::RefreshCongestionTimer,
@@ -464,6 +464,7 @@ nitori_driver::part! { pub
         kind::Connection<T, P>: [
             NodeStarted<kind::Connection<T, P>> => ScheduleConnectionStart<T, P>,
             NodeStarted<kind::Connection<T, P>> => KeepApplicationCloseWaker<T, P>,
+            NodeEnding<kind::Recovery<T, P>> => ReturnEndingRecoveryPackets<T, P, Q, Own, Tokens, Extra>,
             NodeEnding<kind::LinkPath<T, P>> => ReturnEndingLinkPackets<T, P, Q, Own, Tokens, Extra>,
             NodeEnding<kind::LinkPath<T, P>> => ReleaseEndingLinkCharges<T, P, SentStateOf<T, P>>,
             NodeEnding<kind::LinkPath<T, P>> => kind::ReleaseLinkEntry<T, P>,

@@ -3,7 +3,6 @@
 use nitori_driver::need::{Pos, Ref, View};
 use sakuya_recovery_v1::{
     pmtu::{PmtuPolicy, PmtuProbeFailure},
-    pto::probe_timeout,
     rtt::RttEstimate,
 };
 
@@ -19,12 +18,12 @@ use crate::{
         pto::driver::RecoveryThresholds,
         recovery::{
             LinkPathCongestionState, PmtuOf,
-            feedback_driver::{LostPacketContents, PacketLossReport},
+            feedback_driver::{LostPacketContents, PacketLossReport, lost_record_retention},
             pmtu_driver::RecoveryPmtu,
             timeout_driver::RecoveryPeerLimits,
         },
         send_planning::SendKeyLevels,
-        spaces::{DEFAULT_MAX_ACK_DELAY, send_journals_driver::PathSendJournalsOf},
+        spaces::send_journals_driver::PathSendJournalsOf,
         state_choices::{StateMakerChoices, StateSide},
         zero_rtt_rejection::ZeroRttRejection,
     },
@@ -112,11 +111,10 @@ where
 {
     let peer = fields.peer;
     let estimate = fields.rtt;
-    let granularity = fields.thresholds.0.granularity();
-    let delay = peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
+    let thresholds = fields.thresholds;
     let retain_until = |space| {
         estimate.map_or(now, |estimate| {
-            now + probe_timeout(&estimate, granularity, space, delay, 0).saturating_mul(3)
+            now + lost_record_retention(&estimate, thresholds, peer, space)
         })
     };
     let unaccepted = give_up_records(

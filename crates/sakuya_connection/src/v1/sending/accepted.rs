@@ -22,6 +22,9 @@ pub(super) struct Accepted<S> {
     pub(super) sent: bool,
     pub(super) ack_eliciting: bool,
     pub(super) retired: Vec<RemovedPacket<S>>,
+    /// The packets sealed under a recovery layer that is gone: no loss
+    /// detection has them.
+    pub(super) unwatched: Vec<(PacketNumberSpaceKind, PacketNumber)>,
     marked: Vec<(PacketNumberSpaceKind, EcnMarking)>,
 }
 
@@ -117,6 +120,7 @@ where
         sent: false,
         ack_eliciting: false,
         retired: Vec::new(),
+        unwatched: Vec::new(),
         marked: Vec::new(),
     };
     for datagram in datagrams {
@@ -153,6 +157,8 @@ where
                 let forgotten =
                     forget_excess_non_ack_eliciting(journal, detection, ecn.as_deref_mut(), space);
                 accepted.retired.extend(forgotten);
+            } else if under_layer {
+                accepted.unwatched.push((space, number));
             }
             if space == PacketNumberSpaceKind::ApplicationData {
                 if under_layer {

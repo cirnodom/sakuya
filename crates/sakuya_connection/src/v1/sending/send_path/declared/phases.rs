@@ -20,8 +20,9 @@ use nitori_driver::{
     },
 };
 use sakuya_link::SendAcceptance;
-use sakuya_recovery_v1::factory::LendCongestion;
+use sakuya_recovery_v1::{factory::LendCongestion, packet_number_space::PacketNumberSpaceKind};
 use sakuya_stream_v1::connection::CloseReason;
+use sakuya_wire_v1::packet_number::PacketNumber;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf},
@@ -63,6 +64,7 @@ use crate::{
             driver::RecoveryLayerId,
             feedback_driver::{
                 AdditionalRetainedFeedback, PacketLossReport, hand_back_all_unacknowledged,
+                lost_record_retention, return_unwatched_records,
             },
         },
         send::{
@@ -509,6 +511,36 @@ with_send_path_pos! {
                 });
             });
         }
+    }
+
+    /// The recovery layer the packets were sealed under ended while the link
+    /// held them: they are declared lost at once, as those it watched were.
+    /// The RTT of this link path, or the initial one without a recovery
+    /// layer, says how long their records are kept. The feedback is given in
+    /// the closing period too, as for every other datagram the link takes
+    /// then.
+    fn return_unwatched(
+        &mut self,
+        packets: Vec<(PacketNumberSpaceKind, PacketNumber)>,
+        now: Instant<T>,
+    ) {
+        use sakuya_recovery_v1::rtt::{INITIAL_RTT, RttEstimate, RttEstimator as _};
+
+        let own = self.own_recovery(|own| own.map(|own| own.1));
+        let rtt = self
+            .recovery_layer(own, |recovery| recovery.state.rtt.0.estimate())
+            .unwrap_or_else(|| RttEstimate::initial(INITIAL_RTT));
+        self.unsent_fields(|list_pat![_, peer, thresholds, journals, mut feedback]| {
+            let packets = packets.into_iter().map(|(space, number)| {
+                let retain_until = now + lost_record_retention(&rtt, thresholds, *peer, space);
+                (space, number, retain_until)
+            });
+            return_unwatched_records(&mut journals.spaces, packets, now, |contents| {
+                feedback.report(contents);
+            });
+        });
+        // another link path may be the one to carry it now
+        self.shared_send_inputs_changed(|firing| firing.defer());
     }
 
     /// Whether `layer` is the recovery layer of this link path.

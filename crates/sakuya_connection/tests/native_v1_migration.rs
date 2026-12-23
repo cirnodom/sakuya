@@ -26,6 +26,8 @@ mod closing_pause;
 mod connection;
 #[path = "native_v1_migration/ecn.rs"]
 mod ecn;
+#[path = "native_v1_migration/ended_recovery.rs"]
+mod ended_recovery;
 #[path = "native_v1_migration/minimum.rs"]
 mod minimum;
 #[path = "native_v1_migration/moved_recovery.rs"]

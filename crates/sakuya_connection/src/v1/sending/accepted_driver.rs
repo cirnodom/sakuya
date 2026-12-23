@@ -1,7 +1,10 @@
 //! Settle an accepted datagram batch through the native link path.
 
 use sakuya_link::SendAcceptance;
-use sakuya_recovery_v1::{congestion::RemovedPacket, factory::LendCongestion};
+use sakuya_recovery_v1::{
+    congestion::RemovedPacket, factory::LendCongestion, packet_number_space::PacketNumberSpaceKind,
+};
+use sakuya_wire_v1::packet_number::PacketNumber;
 
 use super::{DatagramBatchOf, accepted::accept_records};
 use crate::{
@@ -51,6 +54,8 @@ pub struct AcceptedDatagrams<S, I> {
     /// The idle timer must be rearmed after an ack-eliciting send.
     pub idle_rearm: bool,
     pub retired: Vec<RemovedPacket<S>>,
+    /// The packets whose recovery layer is gone.
+    pub unwatched: Vec<(PacketNumberSpaceKind, PacketNumber)>,
     pub peer: RecoveryPeerLimits,
     /// When the link accepted the datagrams.
     pub at: I,
@@ -113,6 +118,7 @@ where
     AcceptedDatagrams {
         idle_rearm,
         retired: accepted.retired,
+        unwatched: accepted.unwatched,
         peer: fields.peer,
         at: acceptance.at,
     }
@@ -151,6 +157,9 @@ macro_rules! __v1_accept_datagrams {
                 .is_some()
         {
             phases.notify_congestion_update($layer);
+        }
+        if !accepted.unwatched.is_empty() {
+            phases.return_unwatched(accepted.unwatched, $now);
         }
         // Accepting datagrams is also valid before a recovery child exists.
         phases.notify_probe_timeout($layer);

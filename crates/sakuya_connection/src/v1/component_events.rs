@@ -155,7 +155,9 @@ component_events! {
     ProbePingsChanged: LinkPath;
     /// A datagram filled on this link path changed send inputs it shares
     /// with the other link paths of its logical path: it wrote an ACK
-    /// frame, or used or retired destination connection IDs.
+    /// frame, or used or retired destination connection IDs. Also when what
+    /// is to be sent again comes from a datagram the link took after its
+    /// recovery layer had ended.
     SharedSendInputsChanged: LinkPath;
     /// The response to a PATH_CHALLENGE to send changed: a PATH_CHALLENGE
     /// was received, or the response was written.

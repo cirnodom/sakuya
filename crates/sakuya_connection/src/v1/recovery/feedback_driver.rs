@@ -9,12 +9,15 @@ pub use declared::assert_empty_retained_feedback_part;
 pub use declared::{CombinedRetainedFeedback, NoAdditionalFeedback, ReturnLostFramesInPlace};
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use declared::{
-    FillProbeDatagrams, ReturnEndingLinkPackets, ReturnPathContentsInPlace, ReturnTimedPacketLosses,
+    FillProbeDatagrams, ReturnEndingLinkPackets, ReturnEndingRecoveryPackets,
+    ReturnPathContentsInPlace, ReturnTimedPacketLosses,
 };
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use early_return::ReturnEndedSendSideContents;
 pub use early_return::ReturnPathContents;
 pub(in crate::v1) use early_return::hand_back_all_unacknowledged;
+
+use core::time::Duration;
 
 use nitori_driver::{
     component::{ArgsOf, Build, Component, Part, PartList},
@@ -25,8 +28,10 @@ use nitori_driver::{
 use nitori_hetero::list::List0;
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
-    packet_number_space::PacketNumberSpaceKind,
-    send_journals::{SentPacketRecord, SentPacketState},
+    packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
+    pto::probe_timeout,
+    rtt::RttEstimate,
+    send_journals::{SendJournals, SentPacketRecord, SentPacketState},
 };
 
 use sakuya_wire_v1::packet_number::PacketNumber;
@@ -39,10 +44,13 @@ use crate::{
     v1::{
         Choices,
         component_events::{PacketsLost, ProbePingsChanged},
+        pto::driver::RecoveryThresholds,
         send::PendingProbePings,
-        spaces::send_journals_driver::PathSendJournalsOf,
+        spaces::{DEFAULT_MAX_ACK_DELAY, send_journals_driver::PathSendJournalsOf},
     },
 };
+
+use super::timeout_driver::RecoveryPeerLimits;
 
 /// The summaries of a lost packet, kept in its send journal for a late ACK.
 pub struct LostPacketContents<'a, I, S> {
@@ -108,6 +116,48 @@ where
         &mut self,
         consume: impl for<'a> FnOnce(&'a mut PathSendJournalsOf<T, P>, Self::Report<'a>) -> R,
     ) -> R;
+}
+
+/// How long the record of a packet declared lost is kept for a late
+/// acknowledgment: three probe timeouts of its space, without backoff.
+pub(in crate::v1) fn lost_record_retention(
+    estimate: &RttEstimate,
+    thresholds: &RecoveryThresholds,
+    peer: RecoveryPeerLimits,
+    space: PacketNumberSpaceKind,
+) -> Duration {
+    probe_timeout(
+        estimate,
+        thresholds.0.granularity(),
+        space,
+        peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY),
+        0,
+    )
+    .saturating_mul(3)
+}
+
+/// Declare sent packets lost because the recovery layer that watched them is
+/// gone: no other one would. Each comes with until when its record is kept for
+/// a late acknowledgment. Their content goes back to its frame sources unless
+/// it did already; a packet settled before is passed over.
+pub(in crate::v1) fn return_unwatched_records<I: Copy, S, Path, J: SendJournals<S, I, Path>>(
+    spaces: &mut PacketNumberSpaces<J>,
+    packets: impl IntoIterator<Item = (PacketNumberSpaceKind, PacketNumber, I)>,
+    at: I,
+    mut report: impl FnMut(LostPacketContents<'_, I, S>),
+) {
+    for (space, number, retain_until) in packets {
+        let record = spaces
+            .get_mut(space)
+            .and_then(|journal| journal.declare_lost(number, retain_until));
+        if let Some(record) = record.filter(|record| !record.content_handed_back) {
+            report(LostPacketContents {
+                at,
+                space,
+                summaries: &record.summaries,
+            });
+        }
+    }
 }
 
 fn return_ending_records<I: Copy, S, Path, E>(
@@ -181,7 +231,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sakuya_recovery_v1::send_journals::{DequeSendJournals, PacketSendAttempt, SendJournals};
+    use sakuya_recovery_v1::send_journals::{DequeSendJournals, PacketSendAttempt};
 
     #[test]
     fn ending_records_release_the_journal_before_returning_non_clone_summaries() {
