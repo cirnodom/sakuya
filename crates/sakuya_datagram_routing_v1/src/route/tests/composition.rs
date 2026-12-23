@@ -82,9 +82,9 @@ impl Connection {
                 break;
             };
             let bytes = delivery.claim().to_vec();
-            let candidate = area.discard_front();
+            let discarded = area.discard_front();
             drop(area);
-            drop(candidate);
+            drop(discarded);
             self.processed.push(bytes);
         }
     }

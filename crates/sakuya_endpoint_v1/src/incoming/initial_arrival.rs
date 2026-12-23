@@ -63,9 +63,11 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
                         // invariant: a ready receive area holds a record
                         let delivery = area.front().expect("a queued datagram is there");
                         let datagram = claim_copied::<E>(delivery);
-                        let record = area.discard_front();
+                        let discarded = area.discard_front();
                         drop(area);
-                        drop(record);
+                        // outside the receive area: it may hold the last use
+                        // of its link, whose end may wake a task
+                        drop(discarded);
                         Poll::Ready(datagram)
                     }),
                 )

@@ -7,7 +7,8 @@ use sakuya_link::byte_quota::ByteQuota;
 use sakuya_link::{Link as _, ReceivedDatagram};
 
 use super::support::{
-    BLOCK, CORE, Candidate, ONE, RECORD, Reflowed, TestLink, UnclaimedSink, arrived, route_info,
+    BLOCK, CORE, Candidate, ONE, Probe, RECORD, Reflowed, TestLink, UnclaimedSink, arrived,
+    route_info,
 };
 use crate::claim::deliverer::DatagramDeliverer;
 use crate::claim::erased::ErasedDatagramDeliverer;
@@ -97,12 +98,46 @@ fn discarding_without_claiming_is_not_wanting() {
     let [(mut first, to_first), (mut second, to_second)] = receivers(64 * 1024);
     let sink = UnclaimedSink::default();
     route(b"nobody", sink.policy(), &sink, &[&to_first, &to_second]);
-    let candidate = first.lock().discard_front();
-    drop(candidate);
+    let discarded = first.lock().discard_front();
+    drop(discarded);
     assert_eq!(sink.handed(), 0);
-    let candidate = second.lock().discard_front();
-    drop(candidate);
+    let discarded = second.lock().discard_front();
+    drop(discarded);
     assert_eq!(sink.handed(), 1);
+}
+
+#[test]
+fn a_discarded_record_keeps_the_use_of_its_link_past_the_area() {
+    let mut queue = Queue::new(64 * 1024).unwrap();
+    // posts a datagram whose record is left with the last use of its link
+    let post = |queue: &Queue| {
+        let datagram = arrived(b"last");
+        let uses = datagram.arrival().link().uses();
+        let probe = Probe::new();
+        let sink = UnclaimedSink::default();
+        super::support::route(b"last", DatagramFinishPolicy::LastTakes, &sink, &[&probe]);
+        queue.poster().post(&datagram, probe.candidate()).unwrap();
+        drop(datagram);
+        assert_eq!(uses.strong_count(), 1);
+        uses
+    };
+
+    let uses = post(&queue);
+    let mut area = queue.lock();
+    let discarded = area.discard_front();
+    assert!(area.is_empty());
+    assert_eq!(uses.strong_count(), 1);
+    drop(area);
+    drop(discarded);
+    assert_eq!(uses.strong_count(), 0);
+
+    let uses = post(&queue);
+    let mut taken = queue.lock().take_all();
+    let discarded = taken.discard_front();
+    assert!(taken.is_empty());
+    assert_eq!(uses.strong_count(), 1);
+    drop(discarded);
+    assert_eq!(uses.strong_count(), 0);
 }
 
 #[test]
@@ -148,8 +183,8 @@ fn a_full_receive_area_drops_the_newest_and_counts_it() {
     route(&big, sink.policy(), &sink, &[&deliverer]);
     assert_eq!(sink.handed(), 0);
     assert_eq!(queue.lock().dropped(), 2);
-    let candidate = queue.lock().discard_front();
-    drop(candidate);
+    let discarded = queue.lock().discard_front();
+    drop(discarded);
     assert_eq!(sink.handed(), 1);
 }
 

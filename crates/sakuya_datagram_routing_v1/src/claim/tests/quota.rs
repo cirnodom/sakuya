@@ -212,8 +212,8 @@ fn a_core_kept_by_a_record_is_charged_until_its_block_is_freed() {
     assert_eq!(quota.used(), BLOCK + 2 * (RECORD + CORE));
     drop(queue.lock().discard_front());
     assert_eq!(quota.used(), BLOCK + 2 * (RECORD + CORE));
-    let candidate = queue.lock().discard_front();
-    drop(candidate);
+    let discarded = queue.lock().discard_front();
+    drop(discarded);
     assert_eq!(quota.used(), 0);
 }
 

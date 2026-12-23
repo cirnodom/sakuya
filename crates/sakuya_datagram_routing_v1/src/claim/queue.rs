@@ -33,8 +33,10 @@
 //! The receiver reads the oldest record through a [`DatagramDelivery`], a
 //! view whose bytes are read-only until it [claims](DatagramDelivery::claim)
 //! them, and then removes the record with
-//! [`discard_front`](DatagramDeliveryQueueState::discard_front), which drops
-//! the candidate: not wanting a datagram is discarding it without claiming.
+//! [`discard_front`](DatagramDeliveryQueueState::discard_front), which gives
+//! back what the record kept besides its bytes, a [`DiscardedDatagram`], to be
+//! dropped once the queue is let go of: not wanting a datagram is discarding
+//! it without claiming.
 //! A record the receiver cannot judge yet moves out, copied into an
 //! allocation of exactly its size, as a [`BoxedDatagramDelivery`], which
 //! gives the same view.
@@ -106,10 +108,10 @@
 //!     } else {
 //!         None
 //!     };
-//!     let candidate = area.discard_front();
+//!     let discarded = area.discard_front();
 //!     drop(area);
 //!     // a candidate not claimed says it is not wanted as it drops
-//!     drop(candidate);
+//!     drop(discarded);
 //!     processed
 //! }
 //!
@@ -273,6 +275,45 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> RefusedPost<Inner, L, Han
 struct DeliveryMeta<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> {
     arrival: ArrivalFacts<L>,
     candidate: DatagramClaimCandidate<Inner, L::Local, Handoff>,
+}
+
+impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> DeliveryMeta<Inner, L, Handoff> {
+    fn discarded(self) -> DiscardedDatagram<Inner, L, Handoff> {
+        DiscardedDatagram {
+            arrival: self.arrival,
+            candidate: self.candidate,
+        }
+    }
+}
+
+/// What a record removed from a receive area kept besides its bytes
+/// (`DiscardedDatagram`), for the receiver to drop once it let go of the
+/// queue's synchronization.
+///
+/// Dropping either part may run code of others: the candidate, when it was
+/// not claimed, may hand the datagram off, and the arrival facts may hold the
+/// last use of their link, whose end may wake a task.
+#[must_use = "it is dropped outside the synchronization of the queue"]
+pub struct DiscardedDatagram<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> {
+    /// The facts of the datagram's arrival, with the link it arrived on.
+    pub arrival: ArrivalFacts<L>,
+    /// The candidate of the datagram. Dropping one that was not claimed says
+    /// that the datagram is not wanted; one that was claimed through the view
+    /// has decided already.
+    pub candidate: DatagramClaimCandidate<Inner, L::Local, Handoff>,
+}
+
+impl<Inner, L, Handoff> fmt::Debug for DiscardedDatagram<Inner, L, Handoff>
+where
+    L: Link,
+    L::Local: fmt::Debug,
+    Handoff: UnclaimedHandoff<Inner>,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscardedDatagram")
+            .field("candidate", &self.candidate)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One delivered datagram, as its receiver reads it (`DatagramDelivery`): a
@@ -668,16 +709,13 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     }
 
     /// Removes the oldest record, freeing its block once the block's last
-    /// record is gone, and gives its candidate back, for the caller to drop
-    /// once it let go of the state; `None` when nothing is queued.
-    ///
-    /// Dropping a candidate that was not claimed says that the datagram is
-    /// not wanted; one that was claimed through the view has decided
-    /// already.
-    pub fn discard_front(&mut self) -> Option<DatagramClaimCandidate<Inner, L::Local, Handoff>> {
+    /// record is gone, and gives back what it kept besides its bytes, for the
+    /// caller to drop once it let go of the state; `None` when nothing is
+    /// queued.
+    pub fn discard_front(&mut self) -> Option<DiscardedDatagram<Inner, L, Handoff>> {
         let meta = self.records.discard_front();
         self.give_back_freed();
-        meta.map(|meta| meta.candidate)
+        meta.map(DeliveryMeta::discarded)
     }
 
     /// Moves the oldest record out, its bytes copied into an allocation of
@@ -846,17 +884,13 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> TakenDatagramDeliveries<I
     }
 
     /// Removes the oldest record, freeing its block once the block's last
-    /// record is gone and giving its bytes back, and gives its candidate
-    /// back; `None` when none is left.
-    ///
-    /// Dropping a candidate that was not claimed says that the datagram is
-    /// not wanted; one that was claimed through the view has decided
-    /// already.
-    pub fn discard_front(&mut self) -> Option<DatagramClaimCandidate<Inner, L::Local, Handoff>> {
+    /// record is gone and giving its bytes back, and gives back what it kept
+    /// besides its bytes; `None` when none is left.
+    pub fn discard_front(&mut self) -> Option<DiscardedDatagram<Inner, L, Handoff>> {
         let held = self.records.held_bytes();
         let meta = self.records.discard_front();
         self.give_back_freed(held);
-        meta.map(|meta| meta.candidate)
+        meta.map(DeliveryMeta::discarded)
     }
 
     /// Moves the oldest record out, its bytes copied into an allocation of

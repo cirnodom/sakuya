@@ -3,7 +3,7 @@
 
 use std::future::Pending;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use sakuya_link::{
@@ -25,10 +25,20 @@ use crate::route::interpretation::FirstPacketInterpretation;
 /// This side's end of the test link.
 pub(super) type Local = u32;
 
-/// A link of the tests: only its identity is read. It never reads ECN, and
-/// its sends never complete.
+/// A link of the tests: only its identity is read, and its uses counted. It
+/// never reads ECN, and its sends never complete.
 #[derive(Clone, Debug)]
-pub(super) struct TestLink(LinkId<Local, u32>);
+pub(super) struct TestLink {
+    id: LinkId<Local, u32>,
+    uses: Arc<()>,
+}
+
+impl TestLink {
+    /// Counts the uses left of the link, without being one.
+    pub(super) fn uses(&self) -> Weak<()> {
+        Arc::downgrade(&self.uses)
+    }
+}
 
 impl Link for TestLink {
     type Local = Local;
@@ -50,7 +60,7 @@ impl Link for TestLink {
     type MaxDatagramSizeChanged = Pending<()>;
 
     fn id(&self) -> &LinkId<Local, u32> {
-        &self.0
+        &self.id
     }
 
     fn may_mark_ecn(&self) -> bool {
@@ -80,7 +90,10 @@ impl Link for TestLink {
 
 /// The link datagrams of the tests arrive on.
 pub(super) fn link() -> TestLink {
-    TestLink(LinkId::new::<TestLink>(7, 9, &BindingId::new()))
+    TestLink {
+        id: LinkId::new::<TestLink>(7, 9, &BindingId::new()),
+        uses: Arc::new(()),
+    }
 }
 
 /// `bytes` as they arrived on [`link`].

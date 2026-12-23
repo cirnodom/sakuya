@@ -163,11 +163,12 @@ impl<E: EndpointChoices> PassthroughReceiver<E> {
                     MatchAssociation::LocalCid(_) => true,
                 };
                 let datagram = wanted.then(|| claim_copied::<E>(delivery));
-                let candidate = area.discard_front();
-                // the candidate goes outside the receive area: dropping one
-                // not claimed may hand the datagram off
+                let discarded = area.discard_front();
+                // it goes outside the receive area: dropping a candidate not
+                // claimed may hand the datagram off, and dropping the last
+                // use of its link may wake a task
                 drop(area);
-                drop(candidate);
+                drop(discarded);
                 if let Some(datagram) = datagram {
                     return Poll::Ready(datagram);
                 }

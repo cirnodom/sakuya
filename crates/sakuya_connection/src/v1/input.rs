@@ -119,11 +119,11 @@ use std::collections::VecDeque;
 
 use sakuya_datagram_routing_v1::{
     claim::{
-        candidate::DatagramClaimCandidate,
         finish::UnclaimedHandoff,
         queue::{
             BoxedDatagramDelivery, DatagramDelivery, DatagramDeliveryQueue,
-            DatagramDeliveryQueueState, RefCellDatagramDeliveryQueue, TakenDatagramDeliveries,
+            DatagramDeliveryQueueState, DiscardedDatagram, RefCellDatagramDeliveryQueue,
+            TakenDatagramDeliveries,
         },
         route_match::DatagramRouteMatchInfo,
     },
@@ -546,12 +546,13 @@ impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: VersionRecognizer + Copy>
 
     /// Lets the bytes of the datagram go: the record it is in is removed
     /// from `taken`, the records taken out, freeing its block once the
-    /// block's last record is gone, and its candidate, claimed, comes back
-    /// to be dropped. No packet of it is cut after.
+    /// block's last record is gone, and what it kept besides its bytes, with
+    /// its candidate, claimed, comes back to be dropped. No packet of it is
+    /// cut after.
     fn release(
         &mut self,
         taken: Option<&mut TakenOf<Lk, H>>,
-    ) -> Option<DatagramClaimCandidate<DatagramOf<Lk>, Lk::Local, H>> {
+    ) -> Option<DiscardedDatagram<DatagramOf<Lk>, Lk, H>> {
         match core::mem::replace(&mut self.bytes, DatagramBytes::Released) {
             // invariant: the record of a datagram being received stays the
             // oldest one taken out until it is released
@@ -895,7 +896,7 @@ impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: VersionRecognizer>
     fn release_any(
         &mut self,
         taken: Option<&mut TakenOf<Lk, H>>,
-    ) -> Option<DatagramClaimCandidate<DatagramOf<Lk>, Lk::Local, H>> {
+    ) -> Option<DiscardedDatagram<DatagramOf<Lk>, Lk, H>> {
         match core::mem::replace(&mut self.bytes, DatagramBytes::Released) {
             DatagramBytes::Record => taken.and_then(TakenDatagramDeliveries::discard_front),
             DatagramBytes::First(_) | DatagramBytes::Held(_) | DatagramBytes::Released => None,
