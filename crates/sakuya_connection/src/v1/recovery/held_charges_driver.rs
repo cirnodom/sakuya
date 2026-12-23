@@ -49,6 +49,7 @@ use super::{
 /// another link path by then counts them no longer: their bytes leave the
 /// bytes in flight without a signal, and a datagram size probe among them was
 /// not sent.
+#[allow(clippy::type_complexity)]
 #[doc(hidden)]
 pub struct ReleaseEndingLinkCharges<T, P, S>(PhantomData<fn() -> (T, P, S)>);
 
