@@ -325,6 +325,9 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
             #[cfg(not(target_os = "linux"))]
             if failure == Failure::AddressGone || cfg!(windows) && failure == Failure::TooLarge {
                 shared.network.read_again();
+                if let Some(end) = shared.link_end(&entry) {
+                    return Err(end.into());
+                }
             }
             match after_failure(failure, segment.is_some(), ecn.is_some()) {
                 AfterFailure::TryAgain => {}
