@@ -114,9 +114,13 @@
 //!   it refuses a datagram as too large. A larger one is found only when something
 //!   else changes on the network, and the size limits of the links stay lower until
 //!   then.
-//! - A disabled interface loses its addresses, so a binding of one of them ends. A
-//!   binding of the interface does not. An interface that is disabled when the
-//!   driver is made is not found until it is enabled.
+//! - A disabled interface loses its addresses, those set by hand too, so a binding of
+//!   one of them ends with [`BindingEndedError::AddressGone`], also when the interface
+//!   is enabled again at once. A binding of the interface goes on, and so does one of
+//!   the whole host. Their links on it end, and new ones can be made once it is enabled
+//!   and the system has checked its addresses for duplicates, which takes a few
+//!   seconds. An interface that is disabled when the driver is made is not found until
+//!   it is enabled.
 //! - Taking one IP version from an interface disconnects it: the links of the other
 //!   version on it end too.
 //!
