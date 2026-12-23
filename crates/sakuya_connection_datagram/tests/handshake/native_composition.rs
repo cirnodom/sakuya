@@ -43,8 +43,6 @@ macro_rules! native_datagram_bound {
             contributions [];
             extra_parts [];
             scoped {
-                [HandshakeParameters] on [kind::Open<Choices, Protocol>]
-                    needs [Cap<DeclaredHandshakeBatch>];
                 [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
                     needs [Cap<ReceiveCapability>];
                 [RunLinkPathSend] on [kind::LinkPath<Choices, Protocol>]

@@ -25,7 +25,7 @@ use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
 
 use super::native_feedback::{
-    HandshakeParameters, NativeFeedback as NativeChoices, NativeQueues, UpdatePeerParameters,
+    HandshakeAccessPlan, NativeFeedback as NativeChoices, NativeQueues, UpdatePeerParameters,
 };
 use super::*;
 
@@ -165,7 +165,7 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
 
     let write = |driver: &mut Driver<NativeChoices>| {
         driver
-            .run_scoped::<_, HandshakeParameters, _>(
+            .run_scoped::<_, HandshakeAccessPlan, _>(
                 &sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(),
                 |mut batch| {
                     let first = batch.write_parameters();
@@ -233,7 +233,7 @@ fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
         );
 
         let accepted = driver
-            .run_scoped::<_, HandshakeParameters, _>(
+            .run_scoped::<_, HandshakeAccessPlan, _>(
                 &sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(),
                 |mut batch| {
                     let mut resuming = ResumingParameters::new(&remembered, None);

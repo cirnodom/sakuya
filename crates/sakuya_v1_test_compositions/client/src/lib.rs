@@ -310,6 +310,9 @@ mod active {
 }
 
 #[cfg(all(feature = "active", not(test)))]
+pub use sakuya_v1_test_compositions::call_loan;
+
+#[cfg(all(feature = "active", not(test)))]
 pub use active::{
     ApplyApplicationClose, ChangeRole, ClientFamily, ClientFixture, ClosingPathPlan, Composition,
     ConfirmHandshake, EnqueueInitialPath, InspectConnectionIds, InspectInitialLocalParameters,

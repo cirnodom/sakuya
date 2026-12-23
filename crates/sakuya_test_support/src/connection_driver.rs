@@ -122,8 +122,6 @@ mod server {
                     kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>,
                 >>,
             ]];
-            [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
-                needs [Cap<ReceiveCapability>];
             publish_peer_parameters [PublishPeerParameters]
                 on [kind::Open<Choices, Protocol>] needs [
                     SequentialNeeds<List![
@@ -141,6 +139,23 @@ mod server {
                 >>,
             ]];
         }
+    }
+
+    sakuya_v1_test_client::call_loan! {
+        /// Borrows what receiving on a logical path borrows.
+        pub struct ReceiveBatch;
+        impl [] for Q, kind::LogicalPath<Choices, Protocol>,
+            ReceiveLogicalPathWithNeeds<
+                Choices, Protocol, BasePartIndex, BasePartIndex,
+                V1ReceiveCapability<
+                    Choices, Protocol, HandshakeDoneSource,
+                    NewTokenSource<common::TestNewTokenIssuer>,
+                    ZeroRttReceiving<
+                        <Choices as StateMakerChoices>::Crypto, InstantOf<Choices>, VersionOf<Protocol>,
+                    >,
+                    FrameDispatchCapability, FrameFeedbackCapability,
+                >,
+            >;
     }
 }
 

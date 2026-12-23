@@ -67,7 +67,7 @@ macro_rules! native_composition {
                 scoped {
                     [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
                         needs [Cap<ReceiveCapability>];
-                    [RunLinkPathSend] on [kind::LinkPath<Choices, Protocol>]
+                    run_link_path_send [RunLinkPathSend] on [kind::LinkPath<Choices, Protocol>]
                         needs [Cap<SendPathCapability>];
                     [EnqueueInitialPath] on [kind::Connection<Choices, Protocol>] needs [
                         List![

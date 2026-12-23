@@ -70,8 +70,6 @@ crate::native_composition::native_composition! {
                 WriteParametersCapability, ResumeParametersCapability,
             >>
         ];
-        inspect_send [InspectSend] on [kind::LinkPath<Choices, Protocol>]
-            needs [Cap<SendPathCapability>];
         [SealTestInitial] on [kind::LogicalPath<Choices, Protocol>] needs [List![
             Mut<PathSendJournalsOf<Choices, Protocol>>,
             Ref<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
@@ -91,7 +89,6 @@ crate::native_composition::native_composition! {
                 Fire<KeysDiscarded<Initial>>,
             ]>
         ];
-        seal_close [SealTestClose] on [kind::LinkPath<Choices, Protocol>] needs [Cap<SendPathCapability>];
         begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseFromAnyNode<Choices, Protocol>>];
     }
 }
@@ -374,7 +371,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
 
     let limits = driver
         .operate_named(|mut operations| {
-            operations.inspect_send(&link_path, |mut work| work.conditions(ms(0)))
+            operations.run_link_path_send(&link_path, |mut work| work.conditions(ms(0)))
         })
         .unwrap()
         .unwrap()
@@ -383,7 +380,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         .limits;
     driver
         .operate_named(|mut operations| {
-            operations.inspect_send(&link_path, |mut work| {
+            operations.run_link_path_send(&link_path, |mut work| {
                 let max_len =
                     limits.capacity_for(sakuya_wire_v1::frame::write::FlightClass::AckOnly);
                 let (_, overheads) = work.overheads(max_len);
@@ -658,7 +655,7 @@ fn a_closing_client_link_seals_one_initial_datagram() {
     let seal = |driver: &mut Driver<ClientHelloChoices>| {
         driver
             .operate_named()
-            .seal_close(&link_path, |mut phases| {
+            .run_link_path_send(&link_path, |mut phases| {
                 seal_close::<ClientChoices, ProtocolParts>(&mut phases, ms(1))
             })
             .unwrap()

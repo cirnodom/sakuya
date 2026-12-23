@@ -361,7 +361,7 @@ macro_rules! native_stream_set {
                     let encoded = Bytes::from(encoded);
                     let mut resuming = ResumingParameters::new(&encoded, None);
                     driver
-                        .run_scoped::<_, HandshakeParameters, _>(&sakuya_connection::kind::Open::<ServerChoices, Parts>::at(), |mut batch| {
+                        .run_scoped::<_, HandshakeAccessPlan, _>(&sakuya_connection::kind::Open::<ServerChoices, Parts>::at(), |mut batch| {
                             batch.resume_parameters(&mut resuming);
                         })
                         .unwrap()
@@ -424,7 +424,7 @@ macro_rules! native_stream_set {
                 ));
 
                 let written = fixture.driver
-                    .run_scoped::<_, HandshakeParameters, _>(&sakuya_connection::kind::Open::<ServerChoices, Parts>::at(), |mut batch| {
+                    .run_scoped::<_, HandshakeAccessPlan, _>(&sakuya_connection::kind::Open::<ServerChoices, Parts>::at(), |mut batch| {
                         batch.write_parameters()
                     })
                     .unwrap()
