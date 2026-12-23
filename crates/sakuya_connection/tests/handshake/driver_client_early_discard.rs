@@ -2,15 +2,10 @@
 //! early data, without waiting for ServerFinished.
 
 use kasen_handshake::{
-    client::engine::{
-        ClientHandshakeCapability, ClientHandshakeSteps, ClientTransport, EarlyDataOffered,
-        EarlyDataOutcome, EncryptedExtensionsRead, ServerFinishedRead, ServerHelloRead,
-        ServerHelloReadOutcome,
-    },
-    engine::HandshakeError,
+    client::engine::EarlyDataOffered,
+    message::MessageLimits,
     schedule::{HandshakeTrafficSecrets, TrafficSecret, ZeroRttSendTrafficSecret},
 };
-use nitori_call::LentAccess;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
 use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
@@ -18,11 +13,12 @@ use sakuya_connection::{
     kind::Connection,
     share::SoleLogicalPath,
     v1::{
+        crypto::HandshakeWindow,
         events::ConnectionState,
+        handshake::{Started, transport::ClientTransport as _},
         keys::{OneRttKeys, ZeroRttSending},
     },
 };
-use sakuya_test_support::driving::Direct;
 use sakuya_v1_test_client::Protocol as ProtocolParts;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -37,111 +33,10 @@ use super::*;
 type Root = Connection<RejectClientChoices, ProtocolParts>;
 type RejectEarlyChoices = sakuya_v1_test_client::Composition<RejectClientChoices>;
 
-pub struct RejectingEarlyClientEngine {
-    remembered_parameters: Bytes,
-}
-
-impl ClientHandshakeSteps for RejectingEarlyClientEngine {
-    type Crypto = AwsLcBackend;
-    type AlertError = !;
-    type ClientHelloWrittenState = ();
-    type HelloRetryRequestReadState = ();
-    type RetriedClientHelloWrittenState = ();
-    type ServerHelloReadState = ();
-    type EncryptedExtensionsReadState = ();
-    type ServerFinishedReadState = ();
-    type ClientHandshakeCompletedState = ();
-
-    async fn write_client_hello<W: ClientHandshakeCapability>(
-        self,
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(Option<EarlyDataOffered>, ()), HandshakeError<!, <W as ClientTransport>::Error>>
-    {
-        Ok((
-            Some(EarlyDataOffered {
-                aead: AeadAlgorithm::Aes128Gcm,
-                secret: ZeroRttSendTrafficSecret(TrafficSecret::zeroed(HashAlgorithm::Sha256)),
-                transport_parameters: self.remembered_parameters,
-                application_protocol: None,
-            }),
-            (),
-        ))
-    }
-
-    async fn read_server_hello<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<ServerHelloReadOutcome<(), ()>, HandshakeError<!, <W as ClientTransport>::Error>>
-    {
-        Ok(ServerHelloReadOutcome::ServerHello(
-            ServerHelloRead {
-                aead: AeadAlgorithm::Aes128Gcm,
-                secrets: HandshakeTrafficSecrets {
-                    send: TrafficSecret::zeroed(HashAlgorithm::Sha256),
-                    receive: TrafficSecret::zeroed(HashAlgorithm::Sha256),
-                },
-            },
-            (),
-        ))
-    }
-
-    async fn write_retry_client_hello<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(), HandshakeError<!, <W as ClientTransport>::Error>> {
-        unreachable!("no HRR in this test")
-    }
-
-    async fn read_retried_server_hello<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(ServerHelloRead, ()), HandshakeError<!, <W as ClientTransport>::Error>> {
-        unreachable!("no HRR in this test")
-    }
-
-    async fn read_encrypted_extensions<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(EncryptedExtensionsRead, ()), HandshakeError<!, <W as ClientTransport>::Error>>
-    {
-        Ok((
-            EncryptedExtensionsRead {
-                application_protocol: None,
-                early_data: EarlyDataOutcome::Rejected,
-            },
-            (),
-        ))
-    }
-
-    async fn read_server_finished<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<
-        (ServerFinishedRead<AwsLcBackend>, ()),
-        HandshakeError<!, <W as ClientTransport>::Error>,
-    > {
-        core::future::pending().await
-    }
-
-    async fn write_client_finished<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(), HandshakeError<!, <W as ClientTransport>::Error>> {
-        core::future::pending().await
-    }
-
-    async fn read_tickets<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<!, HandshakeError<!, <W as ClientTransport>::Error>> {
-        core::future::pending().await
-    }
-}
-
 choices!(
     pub RejectClientChoices,
     v1::Client<
-        RejectingEarlyClientEngine,
+        common::UncompletedClientHandshake,
         common::TestTokenSink,
         v1::retry::ContinueOnRetry,
     >,
@@ -176,24 +71,59 @@ fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let started = ConnectionDriver::<RejectEarlyChoices>::start(
+    let Started {
+        mut driver,
+        mut handshake,
+    } = ConnectionDriver::<RejectEarlyChoices>::start(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, (), ()],
         SoleLogicalPath,
         TestLink(over),
     );
-    let mut driver = Direct::new(
-        started,
-        RejectingEarlyClientEngine {
-            remembered_parameters: Bytes::from(encoded),
-        },
-    );
-    let root = KeyAddress::<Root, Root>::here();
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
 
-    // Poll until `read_encrypted_extensions` returns `EarlyDataOutcome::Rejected`
-    // and `read_server_finished` pends forever.
-    assert!(Outer::new().poll(&mut driver).is_pending());
+    // The client offers 0-RTT, reads the ServerHello and learns from
+    // EncryptedExtensions that its early data is rejected. ServerFinished does
+    // not arrive.
+    handshake
+        .interact(&mut driver, |transport| {
+            transport.client_parameters()?;
+            transport.early_data(Some(EarlyDataOffered {
+                aead: AeadAlgorithm::Aes128Gcm,
+                secret: ZeroRttSendTrafficSecret(TrafficSecret::zeroed(HashAlgorithm::Sha256)),
+                transport_parameters: Bytes::from(encoded),
+                application_protocol: None,
+            }))
+        })
+        .unwrap()
+        .unwrap();
+    assert!(outer.poll(&mut driver).is_pending());
+    let window = HandshakeWindow::check(
+        64 * 1024 + 4,
+        HandshakeWindow::client_message_requirement(&MessageLimits::default()),
+    )
+    .unwrap();
+    handshake
+        .interact(&mut driver, |transport| {
+            transport.enable_handshake(
+                window,
+                AeadAlgorithm::Aes128Gcm,
+                &HandshakeTrafficSecrets {
+                    send: TrafficSecret::zeroed(HashAlgorithm::Sha256),
+                    receive: TrafficSecret::zeroed(HashAlgorithm::Sha256),
+                },
+            )
+        })
+        .unwrap()
+        .unwrap();
+    handshake
+        .interact(&mut driver, |transport| transport.stop_early_data())
+        .unwrap()
+        .unwrap();
+    assert!(outer.poll(&mut driver).is_pending());
+    let root = KeyAddress::<Root, Root>::here();
 
     let (early_closed, one_rtt_not_yet) = driver
         .operate(&root, |view| {
