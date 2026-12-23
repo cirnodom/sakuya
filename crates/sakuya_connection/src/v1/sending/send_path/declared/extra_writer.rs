@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use nitori_driver::{
     need::{
         At, AtTarget, Defer, DeferredPoint, Deferring, ExactlyOne, FromPart, MemberNeed, Members,
-        Mut, Need, Optional, Pos, Ref, Shape, Single, SingleView, Under, View,
+        Mut, Need, Optional, OwnKey, Pos, Ref, Shape, Single, SingleView, Under, View,
     },
     nitori_hetero::{List, for_list_shapes, list::List0, list::List7, list_pat},
 };
@@ -82,6 +82,23 @@ impl<Q: 'static> SendExtraWriter for Ref<Q> {
 }
 
 impl<Q: 'static, P: Pos> ExtractSendExtraWriter<P> for Ref<Q> {
+    fn extract_extra<'a>(view: View<'a, Self, P>) -> Self::Loan<'a> {
+        view
+    }
+}
+
+/// The key of the link path that sends, such as its link. A writer cannot
+/// read a component of that link path: the loan already borrows the link
+/// paths of every logical path.
+impl<K: Clone + 'static> SendExtraWriter for OwnKey<K> {
+    type Loan<'a> = K;
+
+    fn reborrow_loan<'s>(loan: &'s mut Self::Loan<'_>) -> Self::Loan<'s> {
+        loan.clone()
+    }
+}
+
+impl<K: Clone + 'static, P: Pos> ExtractSendExtraWriter<P> for OwnKey<K> {
     fn extract_extra<'a>(view: View<'a, Self, P>) -> Self::Loan<'a> {
         view
     }
@@ -449,7 +466,7 @@ for_list_shapes!(send_extra_list);
 #[cfg(test)]
 mod tests {
     use nitori_driver::need::{
-        At, EmptyPos, FromPart, Mut, Optional, Ref, Single, SingleView, TreePosition, Under,
+        At, EmptyPos, FromPart, Mut, Optional, OwnKey, Ref, Single, SingleView, TreePosition, Under,
     };
     use nitori_hetero::{
         List,
@@ -481,12 +498,14 @@ mod tests {
             Under<TestAnchor, Mut<u64>>,
             At<TestAnchor, Mut<i16>>,
             FromPart<TestPart, Mut<i32>>,
+            OwnKey<u8>,
         ];
         type P = List![
             EmptyPos,
             EmptyPos,
             TreePosition<Optional, EmptyPos>,
             TreePosition<Single, EmptyPos>,
+            EmptyPos,
             EmptyPos,
             EmptyPos,
         ];
@@ -498,6 +517,7 @@ mod tests {
             SingleView::new(&mut d),
             &mut e,
             &mut f,
+            7,
         ]);
 
         {
@@ -512,6 +532,7 @@ mod tests {
                 .unwrap() += 30;
             **ListAt::<In<4>>::at_mut(&mut reborrowed) += 40;
             **ListAt::<In<5>>::at_mut(&mut reborrowed) += 50;
+            assert_eq!(*ListAt::<In<6>>::at(&reborrowed), 7);
         }
 
         assert_eq!((a, b, c, d, e, f), (11, 2, 23, 34, 45, 56));
