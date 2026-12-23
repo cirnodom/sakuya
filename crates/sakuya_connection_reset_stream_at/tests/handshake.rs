@@ -27,6 +27,8 @@ macro_rules! native_stream_set_order {
 
 #[path = "handshake/native_set.rs"]
 mod native_set;
+#[path = "handshake/resumption.rs"]
+mod resumption;
 
 use std::{cell::RefCell, num::NonZeroUsize, rc::Rc, sync::Arc, task::Poll};
 
@@ -74,9 +76,9 @@ use client::{ClientChoices, ClientDriver, Parts};
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
 use extension_args::extension_args;
 use fixtures::{
-    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerEngine, TlsSynchronization, args, arrived,
-    cid, client_engine, first_local, link, poll_now, ready, server_capacities, server_engine,
-    tls_clock,
+    CLIENT_CID, CLIENT_DCID, ClientEngine, Routing, SERVER_CID, ServerEngine, TlsSynchronization,
+    args, arrived, cid, client_engine, first_local, link, poll_now, ready, server_capacities,
+    server_engine, tls_clock,
 };
 
 choices!(
@@ -214,6 +216,23 @@ fn run_announcing(
     server_announces: bool,
     client_announces: bool,
     clock: &Arc<ManualClock<TlsSynchronization>>,
+    done: impl FnMut(&Run) -> bool,
+) {
+    run_with_engines(
+        (server_engine(clock), server_announces),
+        (client_engine(clock, 1), client_announces),
+        |_| (),
+        done,
+    );
+}
+
+/// As [`run_announcing`], each side with its TLS engine and whether it
+/// announces `reset_stream_at`; `before_server` uses the client's handle
+/// after its ClientHello, before the server exists.
+fn run_with_engines(
+    (server_engine, server_announces): (ServerEngine, bool),
+    (client_engine, client_announces): (ClientEngine, bool),
+    before_server: impl FnOnce(&ClientHandle),
     mut done: impl FnMut(&Run) -> bool,
 ) {
     common::events::reset();
@@ -230,7 +249,7 @@ fn run_announcing(
     let SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = driving::share(client_start, client_engine(clock, 1), |driver| {
+    } = driving::share(client_start, client_engine, |driver| {
         Rc::new(RefCell::new(driver))
     });
     assert_eq!(
@@ -239,7 +258,10 @@ fn run_announcing(
             .operate(&initial_recovery::<ClientChoices>(&client_link), |_| ()),
         Ok(Some(()))
     );
+    let client_handle = ConnectionHandle::new(Rc::clone(&client));
     let client_outer = Outer::new();
+    assert!(client_outer.poll(&mut client_driver).is_pending());
+    before_server(&client_handle);
     assert!(client_outer.poll(&mut client_driver).is_pending());
     let first_flight: Vec<_> = common::take_sent()
         .into_iter()
@@ -264,7 +286,7 @@ fn run_announcing(
     let SharedStart {
         connection: server,
         driver: mut server_driver,
-    } = driving::share(server_start, server_engine(clock), |driver| {
+    } = driving::share(server_start, server_engine, |driver| {
         Rc::new(RefCell::new(driver))
     });
     assert_eq!(
@@ -274,7 +296,7 @@ fn run_announcing(
         Ok(Some(()))
     );
     let run = Run {
-        client_handle: ConnectionHandle::new(Rc::clone(&client)),
+        client_handle,
         server_handle: ConnectionHandle::new(Rc::clone(&server)),
         client,
         server,
