@@ -317,7 +317,8 @@ fn code(value: u32) -> ApplicationErrorCode {
 /// size of 4: the server, which announced `reset_stream_at`, reads the
 /// first 4 bytes and then the reset, with its code and reliable size
 /// (draft-ietf-quic-reliable-stream-reset §4, §5). The client could
-/// reset so only because the server's parameter reached it.
+/// reset so only because the server's parameter reached it. The client
+/// learns that those 4 bytes arrived.
 #[test]
 fn a_reset_at_a_reliable_size_delivers_the_prefix_and_then_the_reset() {
     let clock = tls_clock();
@@ -326,6 +327,7 @@ fn a_reset_at_a_reliable_size_delivers_the_prefix_and_then_the_reset() {
     let mut server_stream = None;
     let mut read = Vec::new();
     let mut reset = None;
+    let mut acknowledged = None;
     run_announcing(true, true, &clock, |run| {
         if client_stream.is_none()
             && let Poll::Ready(layer) = poll_now(run.client_handle.established())
@@ -338,6 +340,12 @@ fn a_reset_at_a_reliable_size_delivers_the_prefix_and_then_the_reset() {
                 .reset_at(code(7), VarInt::from_u32(4))
                 .expect("the server announced reset_stream_at");
             client_stream = Some((writer, reader));
+        }
+        if let Some((writer, _)) = &mut client_stream
+            && acknowledged.is_none()
+            && let Poll::Ready(size) = poll_now(writer.reliable_acknowledged())
+        {
+            acknowledged = Some(size.expect("the connection is open"));
         }
         if server_layer.is_none()
             && let Poll::Ready(layer) = poll_now(run.server_handle.established())
@@ -373,10 +381,11 @@ fn a_reset_at_a_reliable_size_delivers_the_prefix_and_then_the_reset() {
         if reset.is_some() {
             run.assert_neither_side_is_closing();
         }
-        reset.is_some()
+        reset.is_some() && acknowledged.is_some()
     });
     let reset = reset.expect("the server read the reset within 3 s");
     assert_eq!(read, b"0123");
+    assert_eq!(acknowledged, Some(VarInt::from_u32(4)));
     assert_eq!(reset.code(), code(7));
     assert_eq!(reset.reliable_size(), VarInt::from_u32(4));
 }
@@ -558,6 +567,14 @@ fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
             let shared_err = shared_writer
                 .reset_at(code(7), VarInt::ZERO)
                 .expect_err("shared writer must report layer end");
+            assert!(matches!(
+                poll_now(detached_writer.reliable_acknowledged()),
+                Poll::Ready(Err(_))
+            ));
+            assert!(matches!(
+                poll_now(shared_writer.reliable_acknowledged()),
+                Poll::Ready(Err(_))
+            ));
             let extract_local_close = |err: ResetAtError<_>| match err {
                 ResetAtError::Stream {
                     source: SendResetAtError::LayerEnded { source },

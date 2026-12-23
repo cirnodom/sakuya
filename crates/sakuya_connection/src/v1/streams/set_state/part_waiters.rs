@@ -16,7 +16,7 @@ use core::{
 use sakuya_stream_v1::{
     connection_send_credit::AtomicConnectionSendFlowController,
     send::{flow_control::SharedSendBufferBudget, write::WriteWait},
-    waker_registration::WakerRegistration,
+    waker_registration::{WakerRegistration, WakerRegistry},
 };
 use smallvec::SmallVec;
 
@@ -55,6 +55,8 @@ pub(in crate::v1::streams) struct WriterWakes {
     ended: Vec<SharedWait>,
     /// The waits for what the streams share that are only let go.
     released: Vec<SharedWait>,
+    /// Those who wait for the reliable part to be acknowledged, woken.
+    registered: SmallVec<[WakerRegistry; 1]>,
     /// Whether bytes of the send buffer budget were given back.
     pub(super) budget_released: bool,
 }
@@ -63,6 +65,11 @@ impl WriterWakes {
     /// Wake each of `writers`, which wait no more.
     pub(super) fn wake(&mut self, writers: &mut PartWaiters) {
         self.woken.append(writers);
+    }
+
+    /// Wake everyone registered in `waits`, who wait no more.
+    pub(super) fn wake_registered(&mut self, waits: Option<WakerRegistry>) {
+        self.registered.extend(waits);
     }
 
     /// Drop each of `writers`, which wait no more, without waking it.
@@ -93,12 +100,16 @@ impl WriterWakes {
             dropped,
             ended,
             released,
+            registered,
             budget_released,
         } = self;
         // before anything is woken, so that nothing wakes the same writer
         // again through them
         drop(released);
         wake_part_waiters(woken);
+        for waits in registered {
+            waits.wake_all();
+        }
         for wait in ended {
             wait.end();
         }

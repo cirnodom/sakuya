@@ -31,6 +31,8 @@ use core::{
     task::{Context, Poll},
 };
 use sakuya_stream_sets::resets::StreamResets;
+use sakuya_stream_v1::waker_registration::WakerRegistration;
+use sakuya_var_int::VarInt;
 
 use bytes::{Buf, BufMut};
 use kasen_handshake::role;
@@ -1015,6 +1017,29 @@ where
     ) -> Result<(), ResetRequestErrorOf<S>> {
         self.with_held(|set, publish, held| set.reset_with::<I, _>(publish, held, request))
             .unwrap_or_else(|ended| Err(ended.into()))
+    }
+
+    /// One poll of a wait for the reliable part of the stream, and the frame
+    /// that ends it, to be acknowledged: the reliable size then. While they
+    /// are not, the waker of `cx` is registered in `registration`; dropping
+    /// that withdraws the wait. A part that adds resets with a reliable size
+    /// gives the writer its wait through this.
+    ///
+    /// # Errors
+    ///
+    /// How the layer ended, if it did before.
+    pub fn poll_reliable_acknowledged(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedOf<S>>> {
+        // dropped while nothing is borrowed
+        let earlier = registration.take();
+        let polled = self
+            .with_held(|set, _, held| set.poll_reliable_acknowledged(held, registration, cx))
+            .unwrap_or_else(|ended| Poll::Ready(Err(ended)));
+        drop(earlier);
+        polled
     }
 }
 

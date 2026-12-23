@@ -44,6 +44,7 @@
 //!
 //! [draft-ietf-quic-reliable-stream-reset-11]: https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-11.html
 #![feature(associated_type_defaults)]
+#![feature(impl_trait_in_assoc_type)]
 #![warn(missing_docs)]
 
 extern crate self as sakuya_connection_reset_stream_at;
@@ -59,7 +60,10 @@ pub mod driver_declarations {
     pub use super::driver_part::{ReadPeerResetStreamAt, ReceiveResetStreamAt};
 }
 
-use core::marker::PhantomData;
+use core::{
+    future::{Future, poll_fn},
+    marker::PhantomData,
+};
 
 use bytes::{Buf, Bytes};
 use nitori_bytes::SplitTo;
@@ -345,6 +349,27 @@ pub trait ResetStreamAt {
         code: ApplicationErrorCode,
         reliable_size: VarInt,
     ) -> Result<(), ResetAtError<Self::CloseCause>>;
+
+    /// The future of [`reliable_acknowledged`](Self::reliable_acknowledged).
+    type ReliableAcknowledged<'a>: Future<Output = Result<VarInt, LayerEndedError<Self::CloseCause>>>
+        + 'a
+    where
+        Self: 'a;
+
+    /// Done once the data below the reliable size, and the frame that ends the
+    /// stream, were acknowledged by the peer: the reliable size then. It is the
+    /// final size after a normal close, and zero after a reset that keeps no
+    /// data. While the stream is neither closed nor reset, it waits.
+    ///
+    /// The reliable size can be lowered while this waits, also by the reset
+    /// that answers the peer's STOP_SENDING: it waits for the new one, so a
+    /// caller that needs a prefix delivered compares the size it gets.
+    /// Dropping the future withdraws the wait.
+    ///
+    /// # Errors
+    ///
+    /// How the layer ended, if it did before.
+    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_>;
 }
 
 /// [`ResetStreamAt::reset_at`] fails; `C` is this endpoint's reason for
@@ -384,6 +409,15 @@ impl<E: ResetStreamAt + ?Sized> ResetStreamAt for &mut E {
     ) -> Result<(), ResetAtError<E::CloseCause>> {
         (**self).reset_at(code, reliable_size)
     }
+
+    type ReliableAcknowledged<'a>
+        = E::ReliableAcknowledged<'a>
+    where
+        Self: 'a;
+
+    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
+        (**self).reliable_acknowledged()
+    }
 }
 
 /// The writer resets through its share.
@@ -396,6 +430,15 @@ impl<E: StreamWrite + ResetStreamAt> ResetStreamAt for StreamWriter<E> {
         reliable_size: VarInt,
     ) -> Result<(), ResetAtError<<E as ResetStreamAt>::CloseCause>> {
         self.share.reset_at(code, reliable_size)
+    }
+
+    type ReliableAcknowledged<'a>
+        = E::ReliableAcknowledged<'a>
+    where
+        Self: 'a;
+
+    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
+        self.share.reliable_acknowledged()
     }
 }
 
@@ -421,6 +464,16 @@ where
             code,
             reliable_size,
         })
+    }
+
+    type ReliableAcknowledged<'a>
+        = impl Future<Output = Result<VarInt, LayerEndedError<Lc>>> + 'a
+    where
+        Self: 'a;
+
+    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
+        let mut registration = None;
+        poll_fn(move |cx| self.poll_reliable_acknowledged(&mut registration, cx))
     }
 }
 
@@ -466,6 +519,17 @@ where
             code,
             reliable_size,
         })
+    }
+
+    type ReliableAcknowledged<'a>
+        = impl Future<Output = Result<VarInt, LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>>
+        + 'a
+    where
+        Self: 'a;
+
+    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
+        let mut registration = None;
+        poll_fn(move |cx| self.poll_reliable_acknowledged(&mut registration, cx))
     }
 }
 

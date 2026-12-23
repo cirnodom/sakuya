@@ -69,6 +69,7 @@ use core::{
     task::{Context, Poll, Waker},
 };
 use sakuya_stream_sets::resets::StreamResets;
+use sakuya_stream_v1::waker_registration::WakerRegistration;
 
 use bytes::{Buf, BufMut};
 use kasen_handshake::role;
@@ -374,6 +375,20 @@ where
             return Poll::Ready(Err(LayerEndedError::new(marked.clone()).into()));
         }
         end.poll_all_acknowledged(cx.waker())
+    }
+
+    /// One poll of a wait for the reliable part to be acknowledged, with
+    /// `registration` empty.
+    pub(super) fn poll_reliable_acknowledged(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        let mut end = self.part.lock();
+        if let Some(marked) = self.shared.panic_end() {
+            return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
+        }
+        end.poll_reliable_acknowledged(registration, cx.waker())
     }
 }
 
@@ -721,6 +736,27 @@ where
         request: Rs::ResetRequest,
     ) -> Result<(), Rs::ResetRequestError<Lc>> {
         self.access().reset_with(request)
+    }
+
+    /// One poll of a wait for the reliable part of the stream, and the frame
+    /// that ends it, to be acknowledged: the reliable size then. While they
+    /// are not, the waker of `cx` is registered in `registration`; dropping
+    /// that withdraws the wait. A part that adds resets with a reliable size
+    /// gives the writer its wait through this.
+    ///
+    /// # Errors
+    ///
+    /// How the layer ended, if it did before.
+    pub fn poll_reliable_acknowledged(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        // dropped under no lock of the set
+        let earlier = registration.take();
+        let polled = self.access().poll_reliable_acknowledged(registration, cx);
+        drop(earlier);
+        polled
     }
 }
 

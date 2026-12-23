@@ -3,6 +3,9 @@
 //! credential of a stream's writer, the frames it writes into a packet,
 //! and the acknowledgment of those frames.
 
+#[path = "locked_set/reliable_acknowledged.rs"]
+mod reliable_acknowledged;
+
 use core::{
     cell::RefCell,
     marker::PhantomData,
@@ -402,6 +405,10 @@ enum Read {
         len: usize,
         fin: bool,
     },
+    ResetStream {
+        stream: StreamId,
+        final_size: VarInt,
+    },
     ResetStreamAt {
         stream: StreamId,
         final_size: VarInt,
@@ -463,6 +470,20 @@ fn written(set: &mut ReliableSet, key: StreamIntentKey, room: usize) -> Vec<Read
                     }))
                 );
                 read
+            }
+            Ok(FrameRun::ResetStream(frame)) => {
+                assert_eq!(
+                    summary,
+                    Sum1::V0(Sum2::V1(ResetStreamSummary {
+                        stream_id: frame.stream_id().get(),
+                        final_size: frame.final_size().get(),
+                        reliable_size: VarInt::ZERO,
+                    }))
+                );
+                Read::ResetStream {
+                    stream: frame.stream_id().get(),
+                    final_size: frame.final_size().get(),
+                }
             }
             Ok(other) => panic!("the tests write no {other:?}"),
             Err(other) => {

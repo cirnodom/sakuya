@@ -43,6 +43,7 @@ use core::{
     task::{Context, Poll, Waker},
 };
 use sakuya_stream_sets::resets::StreamResets;
+use sakuya_stream_v1::waker_registration::WakerRegistration;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use bytes::{Buf, BufMut, Bytes};
@@ -1598,6 +1599,18 @@ where
         match self.held_sending(held.stream_id()) {
             Ok(end) => end.poll_all_acknowledged(cx.waker()),
             Err(ended) => Poll::Ready(Err(ended.into())),
+        }
+    }
+
+    fn poll_reliable_acknowledged(
+        &mut self,
+        held: &StreamWriterCredential,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        match self.held_sending(held.stream_id()) {
+            Ok(end) => end.poll_reliable_acknowledged(registration, cx.waker()),
+            Err(ended) => Poll::Ready(Err(ended)),
         }
     }
 

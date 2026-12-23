@@ -18,6 +18,7 @@ use core::{
     task::{Poll, Waker},
 };
 use sakuya_stream_sets::resets::StreamResets;
+use sakuya_stream_v1::waker_registration::{WakerRegistration, WakerRegistry};
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
 
 use bytes::{Buf, Bytes};
@@ -25,7 +26,7 @@ use sakuya_receive_buffer_paged::PagedReceiveBuffer;
 use sakuya_stream_sets::receive::StreamReceiver;
 use sakuya_stream_sets::send::StreamSender;
 use sakuya_stream_v1::{
-    connection::LayerEnd,
+    connection::{LayerEnd, LayerEndedError},
     connection_receive_flow::ConnectionReceiveFlowController,
     connection_send_credit::{
         AtomicConnectionCreditReservation, AtomicConnectionSendFlowController,
@@ -327,6 +328,7 @@ impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
         // each has its waker among the writer's too
         wakes.release_shared(self.shared_waits.drain(..));
         wakes.wake(&mut self.writer);
+        wakes.wake_registered(self.reliable_waits.take());
     }
 
     /// End the sending as the application asks, with `end`, and have the
@@ -415,6 +417,9 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) reset_written: Option<Rs::Local>,
     pub(super) reset_frame: EndFrameDelivery,
     pub(super) writer: PartWaiters,
+    /// Who waits for the reliable part to be acknowledged, each until its
+    /// registration is dropped; made with the first of them.
+    reliable_waits: Option<WakerRegistry>,
     shared_waits: Vec<SharedWait>,
     /// Whether the writers were woken for the end of the stream's sending.
     end_told: bool,
@@ -435,6 +440,7 @@ where
             reset_written: None,
             reset_frame: EndFrameDelivery::NotSent,
             writer: PartWaiters::new(),
+            reliable_waits: None,
             shared_waits: Vec::new(),
             end_told: false,
             budget_wake_pending: false,
@@ -1622,6 +1628,35 @@ where
             Ok(()) => {}
         }
         keep_part_waiter(&mut self.writer, waker);
+        Poll::Pending
+    }
+
+    /// One poll of a wait for the reliable part of the stream and the frame
+    /// that ends it to be acknowledged: the reliable size then, which is the
+    /// final size for a normal close and zero for RESET_STREAM. While they are
+    /// not, `waker` is registered in `registration`, which must be empty; a
+    /// reset that lowers the reliable size wakes it too.
+    pub(super) fn poll_reliable_acknowledged(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        if self.sender.terminal_state().is_some() {
+            match self.sender.end_state() {
+                SendEndState::Closed { final_size, .. } => return Poll::Ready(Ok(final_size)),
+                SendEndState::Reset { target, .. } => {
+                    return Poll::Ready(Ok(target.reliable_size()));
+                }
+                // invariant: only a committed end is acknowledged
+                SendEndState::Open => debug_assert!(false, "an open stream is not done"),
+            }
+        }
+        if let Err(FlushError::LayerEnded { source }) = self.sender.flush() {
+            return Poll::Ready(Err(source));
+        }
+        debug_assert!(registration.is_none(), "dropped under the part's lock");
+        let waits = self.reliable_waits.get_or_insert_default();
+        *registration = Some(waits.register(waker));
         Poll::Pending
     }
 

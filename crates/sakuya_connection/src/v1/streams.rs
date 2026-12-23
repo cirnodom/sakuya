@@ -59,6 +59,8 @@ use core::{
     task::{Context, Poll, Waker},
 };
 use sakuya_stream_v1::receive::violation::ResetStreamViolation;
+use sakuya_stream_v1::waker_registration::WakerRegistration;
+use sakuya_var_int::VarInt;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use bytes::{Buf, BufMut};
@@ -615,6 +617,23 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
         held: &StreamWriterCredential,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>>;
+
+    /// Whether the reliable part of the sending part of `held`, and the frame
+    /// that ends the stream, were acknowledged: the reliable size then.
+    /// `Pending` while they are not, with the waker of `cx` registered in
+    /// `registration`, which is empty when this is called. It changes no
+    /// intent.
+    ///
+    /// # Errors
+    ///
+    /// How the layer ended, if it did before, and as
+    /// [`poll_write`](Self::poll_write) for a credential that came back.
+    fn poll_reliable_acknowledged(
+        &mut self,
+        held: &StreamWriterCredential,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>>;
 
     /// Reads from the receiving part of `held` into `destination`; `Ok(0)`
     /// at the end of the stream or for no room, as nitori_io's `Read` has

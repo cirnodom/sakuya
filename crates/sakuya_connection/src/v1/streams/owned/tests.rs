@@ -1136,6 +1136,7 @@ fn open_waiters_are_woken_fifo_up_to_credit_and_cancelled_waiters_are_removed() 
     assert_eq!(set.set.open_waiters.bidirectional.len(), 0);
 }
 
+mod acknowledged;
 mod send_buffer_limit;
 
 /// A fixed send buffer limit of `bytes`.

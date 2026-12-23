@@ -108,6 +108,8 @@ use core::{
     task::{Context, Poll, Waker},
 };
 use sakuya_stream_sets::resets::StreamResets;
+use sakuya_stream_v1::waker_registration::WakerRegistration;
+use sakuya_var_int::VarInt;
 use sakuya_wire_v1::frame::write::InFlightClass;
 use std::{
     fmt,
@@ -1356,6 +1358,21 @@ where
         match self.shared.held_sending(held.stream_id()) {
             Some(part) => self.shared.sending_access(&part).poll_all_acknowledged(cx),
             None => Poll::Ready(Err(held_part_gone(Some(held.stream_id())).into())),
+        }
+    }
+
+    fn poll_reliable_acknowledged(
+        &mut self,
+        held: &StreamWriterCredential,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        match self.shared.held_sending(held.stream_id()) {
+            Some(part) => self
+                .shared
+                .sending_access(&part)
+                .poll_reliable_acknowledged(registration, cx),
+            None => Poll::Ready(Err(held_part_gone(Some(held.stream_id())))),
         }
     }
 
