@@ -501,9 +501,9 @@ fn a_link_sends_from_the_socket_at_its_address_which_is_opened_if_it_is_missing(
 }
 
 #[test]
-fn a_link_has_the_size_limits_of_the_socket_at_its_address() {
+fn a_link_has_the_size_limits_of_the_socket_at_its_address_if_there_is_one() {
     run(async {
-        let interfaces = three();
+        let mut interfaces = three();
         SYSTEM.with_borrow_mut(|system| {
             let small = SendLimits {
                 send_buffer: Some(9216),
@@ -526,11 +526,17 @@ fn a_link_has_the_size_limits_of_the_socket_at_its_address() {
             (3, "198.51.100.5:443", "198.51.100.77:9", Some(65_507)),
             (3, "[2001:db8:3::5]:443", "[2001:db8::9]:9", Some(65_527)),
             // There is no socket.
-            (1, "[::1]:443", "[::1]:9", None),
+            (1, "[::1]:443", "[::1]:9", Some(65_527)),
         ] {
             let link = entry(&interfaces, number, local, peer);
             assert_eq!(sockets.largest_unfragmented(&link), largest, "{local}");
         }
+
+        // The limit of a socket goes with it.
+        let link = entry(&interfaces, 2, "192.0.2.5:443", "192.0.2.77:9");
+        interfaces.apply(leaves(2, "192.0.2.5/24"));
+        sockets.keep(&interfaces);
+        assert_eq!(sockets.largest_unfragmented(&link), Some(65_507));
     });
 }
 

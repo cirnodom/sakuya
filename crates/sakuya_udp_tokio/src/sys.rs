@@ -44,12 +44,21 @@ impl SendLimits {
     /// The most bytes of a datagram to `peer` that can be sent, whatever the
     /// interface takes; `None` if it could not be kept from being fragmented.
     pub(crate) fn largest_unfragmented(&self, peer: IpAddr) -> Option<usize> {
-        // What one UDP datagram carries.
-        let (no_fragment, largest) = match peer {
-            IpAddr::V4(_) => (self.no_fragment_v4, 65_507),
-            IpAddr::V6(_) => (self.no_fragment_v6, 65_527),
+        let no_fragment = match peer {
+            IpAddr::V4(_) => self.no_fragment_v4,
+            IpAddr::V6(_) => self.no_fragment_v6,
         };
+        let largest = largest_payload(peer);
         no_fragment.then(|| self.send_buffer.map_or(largest, |room| largest.min(room)))
+    }
+}
+
+/// The most bytes one UDP datagram to `peer` carries, whatever the socket and
+/// the interface take.
+pub(crate) fn largest_payload(peer: IpAddr) -> usize {
+    match peer {
+        IpAddr::V4(_) => 65_507,
+        IpAddr::V6(_) => 65_527,
     }
 }
 

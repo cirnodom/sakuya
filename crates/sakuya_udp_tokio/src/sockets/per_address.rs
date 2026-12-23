@@ -30,6 +30,9 @@ use crate::{
 /// How long after an address could not be used yet its socket is tried again.
 /// The system checks a new address for duplicates first, for a second or a few,
 /// and does not always report when it is done.
+///
+/// Also how long after the port was taken where a socket has just gone from the
+/// table: that one may be closing at this moment.
 const ADDRESS_RETRY_AFTER: Duration = Duration::from_secs(1);
 
 /// Opens a socket at an address, for one the system chooses with port 0.
@@ -162,13 +165,25 @@ impl Sockets {
     }
 
     /// The most bytes of a datagram that can be sent for `entry`, whatever its
-    /// interface takes; `None` if it could not be kept from being fragmented, or
-    /// if there is no socket at its address, so that nothing can be sent.
+    /// interface takes; `None` if it could not be kept from being fragmented.
+    ///
+    /// While there is no socket at its address, none sets a limit. Nothing can
+    /// be sent then, so no datagram is too large for that. A limit that held
+    /// only until there is a socket would rise with nobody told, and the link
+    /// would stay with small datagrams. The other way round it is told: if the
+    /// socket has a smaller send buffer, the first datagram too large for it is
+    /// refused, which lowers the limit of the link and wakes those that wait
+    /// for a change.
     pub(crate) fn largest_unfragmented<I>(&self, entry: &LinkEntry<I>) -> Option<usize> {
+        let peer = entry.id.peer.ip();
         let table = lock(&self.table);
-        let held = table.as_ref()?.open.get(&entry.id.local)?;
-        let limits = held.socket.limits;
-        limits.largest_unfragmented(entry.id.peer.ip())
+        let held = table
+            .as_ref()
+            .and_then(|table| table.open.get(&entry.id.local));
+        match held {
+            Some(held) => held.socket.limits.largest_unfragmented(peer),
+            None => Some(sys::largest_payload(peer)),
+        }
     }
 
     /// Whether there is a socket at `address`.
@@ -223,6 +238,11 @@ impl Sockets {
                     continue;
                 }
                 Err(BindError::AddressNotLocal { .. }) => ADDRESS_RETRY_AFTER,
+                // Whoever held the one that was there last may still be closing
+                // it. If the port is taken the next time too, it is another's.
+                Err(BindError::PortInUse { .. }) if table.closing.remove(&local).is_some() => {
+                    ADDRESS_RETRY_AFTER
+                }
                 Err(_) => REOPEN_AFTER,
             };
             let soonest = reopened.retry_after.unwrap_or(retry_after);
@@ -276,11 +296,12 @@ impl Sockets {
         Ok(match open.entry(local) {
             Entry::Occupied(held) => Obtained::Open(Arc::clone(&held.get().socket)),
             Entry::Vacant(place) => {
-                let before = closing.remove(&local);
-                let socket = match before.and_then(|socket| socket.upgrade()) {
+                let before = closing.get(&local).and_then(Weak::upgrade);
+                let socket = match before {
                     Some(socket) => socket,
                     None => self.open_one(local)?,
                 };
+                closing.remove(&local);
                 let held = place.insert(Held { address, socket });
                 Obtained::New(Arc::clone(&held.socket))
             }

@@ -98,6 +98,35 @@ fn a_socket_someone_holds_is_taken_up_again_when_its_address_is_back() {
 }
 
 #[test]
+fn a_port_taken_where_a_socket_has_just_gone_is_tried_again_sooner_but_once() {
+    run(async {
+        let mut interfaces = three();
+        let coverage = host(IpVersions::V4);
+        let sockets = open(&coverage, 443, &interfaces).unwrap();
+        interfaces.apply(leaves(2, "192.0.2.5/24"));
+        interfaces.apply(comes(2, "192.0.2.5/24"));
+        // Nobody holds it any more.
+        sockets.keep(&interfaces);
+        let places = Places::of(&coverage, &interfaces);
+        let retry_after = || sockets.open_missing(&places).retry_after;
+
+        // Another error has nothing to do with it, and a send is not what tries
+        // again.
+        refuse("192.0.2.5", Refusal::Broken);
+        assert_eq!(retry_after(), Some(REOPEN_AFTER));
+        refuse("192.0.2.5", Refusal::Taken(443));
+        let link = entry(&interfaces, 2, "192.0.2.5:443", "192.0.2.77:9");
+        assert!(sender(&sockets, &link).is_err());
+
+        assert_eq!(retry_after(), Some(Duration::from_secs(1)));
+        assert_eq!(retry_after(), Some(Duration::from_secs(5)));
+        allow("192.0.2.5");
+        assert_eq!(retry_after(), None);
+        assert_eq!(open_at(&sockets).len(), 3);
+    });
+}
+
+#[test]
 fn a_socket_someone_holds_is_taken_up_again_when_its_address_only_has_a_new_number() {
     run(async {
         let mut interfaces = three();
