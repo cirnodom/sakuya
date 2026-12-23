@@ -274,7 +274,8 @@ fn records_put_back_stay_charged() {
     let taken = queue.lock().take_all();
     queue.lock().put_back(taken);
     assert_eq!(quota.used(), ONE);
-    drop(queue.lock().discard_front());
+    let discarded = queue.lock().discard_front();
+    drop(discarded);
     assert_eq!(quota.used(), 0);
 }
 

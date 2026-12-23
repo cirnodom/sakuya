@@ -259,6 +259,8 @@ mod claim_cap;
 mod datagram_room;
 #[path = "handshake/early_ids.rs"]
 mod early_ids;
+#[path = "handshake/initial_destination.rs"]
+mod initial_destination;
 #[path = "handshake/path_status.rs"]
 mod path_status;
 
@@ -300,6 +302,12 @@ fn connect_with_offer(
     offer: Option<PreferredAddress>,
 ) -> Connected {
     let mut pair = start_with_offer(client_args, server_args, offer);
+    confirm(&mut pair);
+    pair
+}
+
+/// Runs both sides until they confirmed the handshake.
+fn confirm(pair: &mut Connected) {
     let Connected {
         client,
         server,
@@ -309,7 +317,7 @@ fn connect_with_offer(
         server_link,
         client_outer,
         server_outer,
-    } = &mut pair;
+    } = pair;
     for tick in 0..3000 {
         advance_to(ms(tick));
         native_link::poll_and_deliver(server_outer, server, client_routing, client_link);
@@ -317,7 +325,7 @@ fn connect_with_offer(
         if confirmed!(client, ClientChoices, Role::Client)
             && confirmed!(server, ServerChoices, Role::Server)
         {
-            return pair;
+            return;
         }
     }
     panic!(
@@ -368,6 +376,7 @@ fn start_with_offer(
     *sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get_mut(
         &mut transport.common.transport_parameters,
     ) = offer;
+    transport.initial_destination_registration = Some(());
     let started = <Mine as ConnectionComposition>::connection(
         TestClock,
         list![transport, server_args],

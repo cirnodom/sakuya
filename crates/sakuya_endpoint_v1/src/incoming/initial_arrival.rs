@@ -65,8 +65,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
                         let datagram = claim_copied::<E>(delivery);
                         let discarded = area.discard_front();
                         drop(area);
-                        // outside the receive area: it may hold the last use
-                        // of its link, whose end may wake a task
+                        // outside the receive area, as every receiver does
                         drop(discarded);
                         Poll::Ready(datagram)
                     }),

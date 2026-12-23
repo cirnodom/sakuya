@@ -50,10 +50,12 @@ fn a_charged_area_reserves_what_it_allocates_and_gives_it_back() {
     assert_eq!(quota.used(), BLOCK + RECORD);
     assert_eq!(post(&queue, 100), Ok(()));
     assert_eq!(quota.used(), BLOCK + 2 * RECORD);
-    drop(queue.lock().discard_front());
+    let discarded = queue.lock().discard_front();
+    drop(discarded);
     assert_eq!(quota.used(), BLOCK + 2 * RECORD);
     // the block is freed with its last record
-    drop(queue.lock().discard_front());
+    let discarded = queue.lock().discard_front();
+    drop(discarded);
     assert_eq!(quota.used(), 0);
     assert_eq!(quota.refused(), 0);
 }
@@ -118,7 +120,8 @@ fn stopping_gives_back_what_the_area_holds_and_later_posts_are_not_charged() {
     assert_eq!(post(&queue, BLOCK), Ok(()));
     assert_eq!((quota.used(), quota.refused()), (0, 0));
     // what is read after stopping gives nothing back a second time
-    drop(queue.lock().discard_front());
+    let discarded = queue.lock().discard_front();
+    drop(discarded);
     assert_eq!(quota.used(), 0);
 }
 
@@ -210,7 +213,8 @@ fn a_core_kept_by_a_record_is_charged_until_its_block_is_freed() {
     // block goes
     queue.lock().front().unwrap().claim();
     assert_eq!(quota.used(), BLOCK + 2 * (RECORD + CORE));
-    drop(queue.lock().discard_front());
+    let discarded = queue.lock().discard_front();
+    drop(discarded);
     assert_eq!(quota.used(), BLOCK + 2 * (RECORD + CORE));
     let discarded = queue.lock().discard_front();
     drop(discarded);
@@ -233,7 +237,8 @@ fn a_datagram_claimed_before_the_post_keeps_no_core_and_is_never_handed_off() {
     // refused for want of room, it is lost
     let refused = queue.poster().post(&arrived(&[7; 10]), claimed());
     assert_eq!(refused, Err(PostRefusedError::AreaFull));
-    drop(queue.lock().discard_front());
+    let discarded = queue.lock().discard_front();
+    drop(discarded);
     assert_eq!(quota.used(), 0);
     assert_eq!(sink.handed(), 0);
 }

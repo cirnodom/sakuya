@@ -440,7 +440,8 @@ where
         None
     };
     phases.receive_queue(|queue| queue.taken = taken);
-    // the candidate was claimed: dropping it hands nothing off
+    // the candidate was claimed: dropping it hands nothing off; the arrival
+    // facts may hold the last use of their link, whose end only wakes a task
     drop(removed);
     next
 }

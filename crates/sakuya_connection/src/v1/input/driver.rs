@@ -223,8 +223,9 @@ where
 /// not held.
 ///
 /// The records were taken out of the receive area before, so none of this
-/// holds the area, and the candidate removed with a record is dropped at
-/// once, though dropping it may hand the datagram off.
+/// holds the area, and what a removed record kept is dropped at once, though
+/// dropping its candidate may hand the datagram off, and dropping the last
+/// use of its link may wake a task.
 #[doc(hidden)]
 pub fn take_delivery<T: Choices, P: ProtocolList>(
     input: &mut PathInput<T, P>,

@@ -151,7 +151,8 @@ fn a_record_moved_out_keeps_its_say() {
     assert_eq!(first.lock().held_bytes(), 0);
     assert_eq!(boxed.bytes(), b"later");
     assert_eq!(boxed.arrival().link().id().local, 7);
-    drop(second.lock().discard_front());
+    let discarded = second.lock().discard_front();
+    drop(discarded);
     assert_eq!(sink.handed(), 0);
     let delivery = boxed.delivery();
     assert_eq!(delivery.bytes(), b"later");

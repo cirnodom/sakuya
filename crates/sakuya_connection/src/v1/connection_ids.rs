@@ -303,9 +303,9 @@ impl<C: ConnectionIdIssuer> LocalConnectionIdIssuer<C> {
 ///
 /// The connection node keeps it, apart from the datagram receiver it leads
 /// to, and revokes it once neither Initial nor 0-RTT packets are read any
-/// more, the last ones that can carry that connection ID (RFC 9000 §7.2). A
-/// connection that begins to close before keeps it until its first logical
-/// path ends. A client's connection has none.
+/// more, the last ones that can carry that connection ID (RFC 9000 §7.2),
+/// unless it began to close before. The end of its first logical path revokes
+/// it in any case. A client's connection has none.
 pub struct InitialDestinationRegistration<R>(Option<R>);
 
 impl<R> InitialDestinationRegistration<R> {

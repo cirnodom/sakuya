@@ -324,7 +324,7 @@ where
 /// bytes, for removing header protection and decrypting in place. Copying the
 /// read-only bytes away before claiming is not prevented; claiming is the
 /// contract, not a proof. Not wanting the datagram is removing the record
-/// without claiming, which drops its candidate.
+/// without claiming, and dropping the candidate that comes back.
 pub struct DatagramDelivery<'a, Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> {
     bytes: &'a mut [u8],
     arrival: &'a ArrivalFacts<L>,
