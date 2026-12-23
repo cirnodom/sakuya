@@ -16,6 +16,8 @@
 //! active link path. A reader is the stream set's own type, with nothing
 //! around it.
 
+pub mod holder;
+
 use core::{
     fmt,
     future::Future,
@@ -26,6 +28,7 @@ use core::{
 
 use bytes::Buf;
 use nitori_io::WriteSegment;
+use nitori_sync::{IntoShared, IsExclusive, SatisfiesShare};
 use sakuya_stream_v1::{
     connection::LayerEndedError,
     receive::stop::StopError,
@@ -270,8 +273,8 @@ impl<E: AbortReading + ?Sized> AbortReading for &mut E {
 ///
 /// `E` is the share of the sending part the stream set gives, or a borrow of
 /// one ([`borrow_with_send_options`]); the writer adds the send parameters and
-/// destination its writes copy onto their data. It can be cloned where `E`
-/// can: each clone has send options of its own, several writers of the same
+/// destination its writes copy onto their data. A stream set gives it held
+/// alone; [`IntoShared`] makes one that can be cloned: each clone has send options of its own, several writers of the same
 /// stream write in whatever order they are called, and each that waits is
 /// woken. Once the last holder of the share drops it, the stream is given up;
 /// what follows is the sending part's termination policy's.
@@ -363,6 +366,28 @@ where
             share: self.share.clone(),
             options: self.options.clone(),
         }
+    }
+}
+
+/// The shared writer writes through the shared form of the share, with the
+/// same options.
+impl<R, E> IntoShared<R> for StreamWriter<E>
+where
+    E: StreamWrite
+        + IntoShared<R, Shared: StreamWrite<Parameters = E::Parameters, Destination = E::Destination>>,
+    StreamWriter<E::Shared>: SatisfiesShare<R>,
+{
+    type Shared = StreamWriter<E::Shared>;
+
+    fn into_shared(self) -> StreamWriter<E::Shared> {
+        self.map_share(E::into_shared)
+    }
+}
+
+/// Whether its share is the only one of the stream's sending part.
+impl<E: StreamWrite + IsExclusive> IsExclusive for StreamWriter<E> {
+    fn is_exclusive(&self) -> bool {
+        self.share.is_exclusive()
     }
 }
 

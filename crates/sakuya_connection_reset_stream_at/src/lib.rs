@@ -132,7 +132,7 @@ use sakuya_connection::{
             credential::CredentialPointer,
             layer_call::LayerLender,
             shared_stream::{SharedStreamSend, StreamAccess},
-            stream::{StreamWrite, StreamWriter},
+            stream::{StreamWrite, StreamWriter, holder::StreamHolder},
         },
         close::TransportClose,
         events::SharedEvents,
@@ -486,7 +486,7 @@ where
 /// The sending part of a stream of an owned stream set resets at a reliable
 /// size with what the peer's parameters allow, those of this handshake once
 /// they are known ([`LentStreamSend::reset_with`]).
-impl<A, Lc, K, P, E, Ij> ResetStreamAt for LentStreamSend<A, Ij>
+impl<A, Lc, K, P, E, Ij, H: StreamHolder> ResetStreamAt for LentStreamSend<A, Ij, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, ReliableStreamResets, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,

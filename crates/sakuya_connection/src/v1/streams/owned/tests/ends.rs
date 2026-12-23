@@ -7,6 +7,7 @@ use core::{cell::RefCell, future::Future, pin::Pin};
 use kasen_handshake::role;
 use nitori_hetero::position::In;
 use nitori_io::ReadChunkHostExt as _;
+use nitori_sync::{IntoShared, IsExclusive, LocalShare, SendShare, SyncShare};
 use sakuya_wire_v1::frame::max_streams::MaxStreamsFrame;
 
 use super::{
@@ -52,8 +53,13 @@ type Reader<Ro = role::Client> = LentStreamReceive<Layer, Place, Ro>;
 
 impl Layer {
     fn new() -> Self {
+        Self::granting(1000)
+    }
+
+    /// The peer may send `receive_credit` bytes on the connection at first.
+    fn granting(receive_credit: u32) -> Self {
         Self(Rc::new(RefCell::new(Lent {
-            set: client_set(500, 1000),
+            set: client_set(500, receive_credit),
             watched: Watched::new(),
             end: None,
         })))
@@ -162,6 +168,31 @@ fn an_accepted_reader_reads_its_stream_and_gives_it_back_when_dropped() {
     assert!(!layer.is_reclaimed(3), "the end was not read");
     drop(reader);
     assert!(layer.is_reclaimed(3), "nobody reads it any more");
+}
+
+/// The stream ID is in the handle, so it is told whatever became of the
+/// stream.
+#[test]
+fn a_handle_tells_its_stream_id_once_its_stream_was_reset_or_reclaimed() {
+    let layer = Layer::new();
+    layer.data(1, 4, false);
+    let (mut writer, _reader) = layer.accepted_bi::<role::Client>();
+    writer.reset(code(3)).expect("open");
+    assert_eq!(writer.stream_id(), id(1));
+
+    layer.data(3, 4, true);
+    let mut accept = layer.accept_uni();
+    let Poll::Ready(Ok(mut reader)) = poll(&mut accept, Waker::noop()) else {
+        panic!("the peer opened a stream");
+    };
+    let maximum = NonZeroUsize::new(64).unwrap();
+    for last in [false, true] {
+        let read = core::pin::pin!(reader.read_chunk_unpin(maximum))
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(matches!(read, Poll::Ready(Ok(chunk)) if chunk.is_none() == last));
+    }
+    assert!(layer.is_reclaimed(3), "its end was read");
+    assert_eq!(reader.stream_id(), id(3));
 }
 
 /// The first of two waits was woken for the stream and is given up: the
@@ -314,4 +345,104 @@ fn a_servers_reader_tells_of_zero_rtt_data_also_after_the_layer() {
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_ready()
     );
+}
+
+/// An entry on its way between threads that no two threads use at once.
+#[derive(Clone)]
+struct SendOnly(#[allow(dead_code)] core::cell::Cell<()>);
+
+/// Which ways of sharing there are follows from the entry alone.
+#[test]
+fn a_handle_is_shared_as_its_entry_allows() {
+    fn shares<R, H: IntoShared<R>>() {}
+    shares::<LocalShare, LentStreamSend<Rc<()>, Place>>();
+    shares::<LocalShare, LentStreamReceive<Rc<()>, Place, role::Client>>();
+    shares::<SendShare, LentStreamSend<SendOnly, Place>>();
+    shares::<SendShare, LentStreamReceive<SendOnly, Place, role::Client>>();
+    shares::<SyncShare, LentStreamSend<Arc<()>, Place>>();
+    shares::<SyncShare, LentStreamReceive<Arc<()>, Place, role::Client>>();
+    shares::<LocalShare, Writer>();
+}
+
+/// The writing and the reading are given up apart, each once, by the last
+/// copy.
+#[test]
+fn the_last_copy_of_each_part_gives_it_up() {
+    let layer = Layer::new();
+    layer.data(1, 4, false);
+    let (mut writer, reader) = layer.accepted_bi::<role::Client>();
+    writer.set_urgency(Urgency::new(1).expect("an urgency"));
+    assert!(writer.is_exclusive() && reader.is_exclusive());
+    let mut writer = IntoShared::<LocalShare>::into_shared(writer);
+    let reader = IntoShared::<LocalShare>::into_shared(reader);
+    assert_eq!(
+        writer.send_options_mut().parameters(),
+        &Urgency::new(1).expect("an urgency"),
+        "the options go with it"
+    );
+    let (writers, readers) = (writer.clone(), reader.clone());
+    assert!(!writer.is_exclusive() && !reader.is_exclusive());
+    assert_eq!((writers.stream_id(), readers.stream_id()), (id(1), id(1)));
+    layer.seen();
+    drop((writer, reader));
+    assert!(layer.seen().is_empty(), "a copy of each is left");
+    assert!(writers.is_exclusive() && readers.is_exclusive());
+    drop(writers);
+    assert_eq!(layer.seen().len(), 1, "RESET_STREAM is to be sent");
+    drop(readers);
+    assert_eq!(layer.seen().len(), 1, "STOP_SENDING is to be sent");
+}
+
+/// An upper protocol keeps a copy of what it gave the application, and ends
+/// what the application waits for. What was not read counts as released to the
+/// connection's flow control: the peer may send as much more.
+#[test]
+fn a_copy_abandons_the_read_another_waits_for() {
+    let layer = Layer::granting(10);
+    // four bytes behind a gap of two, so a read waits
+    {
+        let lent = &mut *layer.0.borrow_mut();
+        let frame = StreamFrame::new(
+            VarIntField::shortest(id(1)),
+            Some(VarIntField::shortest(v(2))),
+            &SEVENS[..4],
+            false,
+        )
+        .expect("a short frame");
+        super::lent(&mut lent.set)
+            .on_stream_frame(
+                &mut lent.watched.publisher,
+                EncryptionLevel::OneRtt,
+                frame.into_without_length().into(),
+            )
+            .expect("within the limits");
+    }
+    let flow = || {
+        let lent = layer.0.borrow();
+        let flow = &lent.set.connection_receive.flow;
+        (flow.used(), flow.released())
+    };
+    let (_writer, reader) = layer.accepted_bi::<role::Client>();
+    let mut kept = IntoShared::<LocalShare>::into_shared(reader);
+    let mut given = kept.clone();
+    let (wakes, waker) = counting();
+    let maximum = NonZeroUsize::new(64).unwrap();
+    let mut read = core::pin::pin!(given.read_chunk_unpin(maximum));
+    let cx = &mut Context::from_waker(&waker);
+    assert!(read.as_mut().poll(cx).is_pending());
+    assert_eq!(flow(), (v(6), v(0)));
+    layer.seen();
+    kept.abort_reading(code(4));
+    assert_eq!(flow(), (v(6), v(6)));
+    let seen = layer.seen();
+    assert!(
+        seen.iter()
+            .any(|seen| matches!(seen, Seen::Published(StreamIntent::MaxData { .. }))),
+        "MAX_DATA is to be sent: {seen:?}"
+    );
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert!(matches!(
+        read.poll(cx),
+        Poll::Ready(Err(ReadError::Abandoned { .. }))
+    ));
 }

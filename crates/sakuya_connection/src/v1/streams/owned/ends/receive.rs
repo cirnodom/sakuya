@@ -6,13 +6,13 @@ use core::{
     marker::PhantomData,
     num::NonZeroUsize,
     pin::Pin,
-    sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll},
 };
 
 use bytes::BufMut;
 use kasen_handshake::role;
 use nitori_io::{ChunkSegment, Read, ReadChunk, ReadSegment};
+use nitori_sync::{IntoShared, IsExclusive, LocalShare, SendShare, SyncShare};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
@@ -27,7 +27,10 @@ use super::super::{
 };
 use crate::v1::application_handles::{
     layer_call::LayerLender,
-    stream::{AbortReading, StopStream, StreamIdAccess},
+    stream::{
+        AbortReading, StopStream, StreamIdAccess,
+        holder::{ArcCounted, Exclusive, RcCounted, StreamHolder},
+    },
 };
 
 /// What the holder of a receiving part has the set do, besides reading.
@@ -81,17 +84,41 @@ where
 /// once.
 ///
 /// `Ij` is where the stream intents are in the composition's sum of intents,
-/// and `Ro` this side's role. Dropping it gives the reading up, which borrows
-/// the layer too: it is not dropped while the connection is borrowed (see
+/// `Ro` this side's role, and `H` how the part is held: alone, until
+/// [`IntoShared`] makes a reader that can be cloned. Dropping the last one
+/// gives the reading up, which borrows the layer too: it is not dropped while
+/// the connection is borrowed (see
 /// [`layer_call`](crate::v1::application_handles::layer_call)).
+///
+/// The entry says how far the shares go: one in an [`Rc`](alloc::rc::Rc)
+/// stays on its thread, and so do they.
+///
+/// ```compile_fail,E0277
+/// use std::rc::Rc;
+///
+/// use nitori_sync::{IntoShared, SendShare};
+/// use sakuya_connection::v1::streams::owned::ends::LentStreamReceive;
+///
+/// fn shares<R, H: IntoShared<R>>() {}
+/// shares::<SendShare, LentStreamReceive<Rc<()>, (), ()>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use std::rc::Rc;
+///
+/// use nitori_sync::{IntoShared, SyncShare};
+/// use sakuya_connection::v1::streams::owned::ends::LentStreamReceive;
+///
+/// fn shares<R, H: IntoShared<R>>() {}
+/// shares::<SyncShare, LentStreamReceive<Rc<()>, (), ()>>();
+/// ```
 #[must_use = "dropping a reader gives the reading up"]
-pub struct LentStreamReceive<A, Ij, Ro> {
+pub struct LentStreamReceive<A, Ij, Ro, H: StreamHolder = Exclusive> {
     lender: A,
     stream_id: StreamId,
+    /// `None` only once it was let go or moved on.
+    holder: Option<H>,
     give_back: fn(&A, StreamId),
-    /// Whether the stream was seen to have had data in a 0-RTT packet: known
-    /// also once the layer ended.
-    zero_rtt: AtomicBool,
     places: PhantomData<fn() -> (Ij, Ro)>,
 }
 
@@ -109,17 +136,19 @@ impl<A, Ij, Ro> LentStreamReceive<A, Ij, Ro> {
         Self {
             lender,
             stream_id,
+            holder: Some(Exclusive::default()),
             // once the layer ended there is nothing to give back to
             give_back: |lender, id| {
                 let _ = lender.with(|set, publish| {
                     set.reclaim_reader_through(&mut placed::<_, P, Ij>(publish), id);
                 });
             },
-            zero_rtt: AtomicBool::new(false),
             places: PhantomData,
         }
     }
+}
 
+impl<A, Ij, Ro, H: StreamHolder> LentStreamReceive<A, Ij, Ro, H> {
     /// Keep whether the stream had data in a 0-RTT packet, as `set` knows it.
     pub(super) fn keep_zero_rtt<Lc, K, Rs, P, E>(&self, set: &OwnedStreamSet<Lc, K, Rs, P, E>)
     where
@@ -127,14 +156,17 @@ impl<A, Ij, Ro> LentStreamReceive<A, Ij, Ro> {
         P: Clone + PartialEq + Default + SendUrgency,
         E: SharedEvents,
     {
-        if !self.zero_rtt.load(Ordering::Relaxed) && set.held_received_zero_rtt(self.stream_id) {
-            self.zero_rtt.store(true, Ordering::Relaxed);
+        if let Some(holder) = &self.holder
+            && !holder.zero_rtt()
+            && set.held_received_zero_rtt(self.stream_id)
+        {
+            holder.note_zero_rtt();
         }
     }
 }
 
 /// What the operations of a reader reach.
-impl<A, Lc, K, Rs, P, E, Ij, Ro> LentStreamReceive<A, Ij, Ro>
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> LentStreamReceive<A, Ij, Ro, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -165,11 +197,12 @@ where
 /// ```compile_fail,E0599
 /// # use sakuya_connection::v1::streams::owned::ends::LentStreamReceive;
 /// # use kasen_handshake::role::Client;
-/// fn ask<A, Ij>(reader: &LentStreamReceive<A, Ij, Client>) -> bool {
+/// # use sakuya_connection::v1::application_handles::stream::holder::StreamHolder;
+/// fn ask<A, Ij, H: StreamHolder>(reader: &LentStreamReceive<A, Ij, Client, H>) -> bool {
 ///     reader.received_zero_rtt()
 /// }
 /// ```
-impl<A, Lc, K, Rs, P, E, Ij> LentStreamReceive<A, Ij, role::Server>
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> LentStreamReceive<A, Ij, role::Server, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -184,29 +217,96 @@ where
     pub fn received_zero_rtt(&self) -> bool {
         // once the layer ended there is nothing more to learn
         let _ = self.with_set(|_, _, _| ());
-        self.zero_rtt.load(Ordering::Relaxed)
+        self.holder.as_ref().is_some_and(H::zero_rtt)
     }
 }
 
 /// Nothing of it is pinned.
-impl<A, Ij, Ro> Unpin for LentStreamReceive<A, Ij, Ro> {}
+impl<A, Ij, Ro, H: StreamHolder> Unpin for LentStreamReceive<A, Ij, Ro, H> {}
 
-nitori_call::family_receiver!(impl [A, Ij, Ro] for LentStreamReceive<A, Ij, Ro>);
+nitori_call::family_receiver!(
+    impl [A, Ij, Ro, H: StreamHolder] for LentStreamReceive<A, Ij, Ro, H>
+);
 
-/// The set hears that the application no longer holds the receiving part.
-impl<A, Ij, Ro> Drop for LentStreamReceive<A, Ij, Ro> {
-    fn drop(&mut self) {
-        (self.give_back)(&self.lender, self.stream_id);
+impl<A, Ij, Ro> LentStreamReceive<A, Ij, Ro> {
+    /// The same handle, held as `H` says.
+    fn held_by<H>(mut self) -> LentStreamReceive<A, Ij, Ro, H>
+    where
+        A: Clone,
+        H: StreamHolder + From<Exclusive>,
+    {
+        LentStreamReceive {
+            lender: self.lender.clone(),
+            stream_id: self.stream_id,
+            holder: self.holder.take().map(H::from),
+            give_back: self.give_back,
+            places: PhantomData,
+        }
     }
 }
 
-impl<A, Ij, Ro> StreamIdAccess for LentStreamReceive<A, Ij, Ro> {
+/// The copies stay on one thread.
+impl<A: Clone, Ij, Ro> IntoShared<LocalShare> for LentStreamReceive<A, Ij, Ro> {
+    type Shared = LentStreamReceive<A, Ij, Ro, RcCounted>;
+
+    fn into_shared(self) -> Self::Shared {
+        self.held_by()
+    }
+}
+
+/// Each copy has its own clone of the entry, so the entry need not be [`Sync`].
+impl<A: Clone + Send, Ij, Ro> IntoShared<SendShare> for LentStreamReceive<A, Ij, Ro> {
+    type Shared = LentStreamReceive<A, Ij, Ro, ArcCounted>;
+
+    fn into_shared(self) -> Self::Shared {
+        self.held_by()
+    }
+}
+
+impl<A: Clone + Send + Sync, Ij, Ro> IntoShared<SyncShare> for LentStreamReceive<A, Ij, Ro> {
+    type Shared = LentStreamReceive<A, Ij, Ro, ArcCounted>;
+
+    fn into_shared(self) -> Self::Shared {
+        self.held_by()
+    }
+}
+
+/// A clone holds the same part.
+impl<A: Clone, Ij, Ro, H: StreamHolder + Clone> Clone for LentStreamReceive<A, Ij, Ro, H> {
+    fn clone(&self) -> Self {
+        Self {
+            lender: self.lender.clone(),
+            stream_id: self.stream_id,
+            holder: self.holder.clone(),
+            give_back: self.give_back,
+            places: PhantomData,
+        }
+    }
+}
+
+impl<A, Ij, Ro, H: StreamHolder> IsExclusive for LentStreamReceive<A, Ij, Ro, H> {
+    fn is_exclusive(&self) -> bool {
+        self.holder.as_ref().is_some_and(H::is_exclusive)
+    }
+}
+
+/// The last holder has the set hear that the application no longer holds the
+/// receiving part.
+impl<A, Ij, Ro, H: StreamHolder> Drop for LentStreamReceive<A, Ij, Ro, H> {
+    fn drop(&mut self) {
+        if self.holder.take().is_some_and(H::let_go) {
+            (self.give_back)(&self.lender, self.stream_id);
+        }
+    }
+}
+
+impl<A, Ij, Ro, H: StreamHolder> StreamIdAccess for LentStreamReceive<A, Ij, Ro, H> {
     fn stream_id(&self) -> StreamId {
         self.stream_id
     }
 }
 
-impl<A, Ij, Ro> fmt::Debug for LentStreamReceive<A, Ij, Ro> {
+impl<A, Ij, Ro, H: StreamHolder> fmt::Debug for LentStreamReceive<A, Ij, Ro, H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LentStreamReceive")
             .field("stream_id", &self.stream_id)
@@ -214,7 +314,7 @@ impl<A, Ij, Ro> fmt::Debug for LentStreamReceive<A, Ij, Ro> {
     }
 }
 
-impl<A, Lc, K, Rs, P, E, Ij, Ro> Read for LentStreamReceive<A, Ij, Ro>
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> Read for LentStreamReceive<A, Ij, Ro, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -247,7 +347,7 @@ where
 }
 
 /// Blocks as the set keeps them, cut at the maximum.
-impl<A, Lc, K, Rs, P, E, Ij, Ro> ReadChunk for LentStreamReceive<A, Ij, Ro>
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> ReadChunk for LentStreamReceive<A, Ij, Ro, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -278,7 +378,7 @@ where
     }
 }
 
-impl<A, Lc, K, Rs, P, E, Ij, Ro> StopStream for LentStreamReceive<A, Ij, Ro>
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> StopStream for LentStreamReceive<A, Ij, Ro, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -294,7 +394,7 @@ where
     }
 }
 
-impl<A, Lc, K, Rs, P, E, Ij, Ro> AbortReading for LentStreamReceive<A, Ij, Ro>
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> AbortReading for LentStreamReceive<A, Ij, Ro, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,

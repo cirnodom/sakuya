@@ -9,6 +9,7 @@ use core::{
 };
 
 use bytes::Buf;
+use nitori_sync::{IntoShared, IsExclusive, LocalShare, SendShare, SyncShare};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
@@ -28,7 +29,10 @@ use super::super::{
 };
 use crate::v1::application_handles::{
     layer_call::LayerLender,
-    stream::{AllAcknowledgedError, ResetStream, StreamIdAccess, StreamWrite},
+    stream::{
+        AllAcknowledgedError, ResetStream, StreamIdAccess, StreamWrite,
+        holder::{ArcCounted, Exclusive, RcCounted, StreamHolder},
+    },
 };
 
 /// What the holder of a sending part has the set do, besides writing.
@@ -119,14 +123,40 @@ where
 /// (`LentStreamSend`), which a stream writer holds: it keeps the entry `A` to
 /// its layer, and each operation borrows the layer once.
 ///
-/// `Ij` is where the stream intents are in the composition's sum of intents.
-/// Dropping it gives the stream up, which borrows the layer too: it is not
-/// dropped while the connection is borrowed (see
-/// [`layer_call`](crate::v1::application_handles::layer_call)).
+/// `Ij` is where the stream intents are in the composition's sum of intents,
+/// and `H` how the part is held: alone, until [`IntoShared`] makes a share
+/// that can be cloned. Dropping the last one gives the stream up, which
+/// borrows the layer too: it is not dropped while the connection is borrowed
+/// (see [`layer_call`](crate::v1::application_handles::layer_call)).
+///
+/// The entry says how far the shares go: one in an [`Rc`](alloc::rc::Rc)
+/// stays on its thread, and so do they.
+///
+/// ```compile_fail,E0277
+/// use std::rc::Rc;
+///
+/// use nitori_sync::{IntoShared, SendShare};
+/// use sakuya_connection::v1::streams::owned::ends::LentStreamSend;
+///
+/// fn shares<R, H: IntoShared<R>>() {}
+/// shares::<SendShare, LentStreamSend<Rc<()>, ()>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use std::rc::Rc;
+///
+/// use nitori_sync::{IntoShared, SyncShare};
+/// use sakuya_connection::v1::streams::owned::ends::LentStreamSend;
+///
+/// fn shares<R, H: IntoShared<R>>() {}
+/// shares::<SyncShare, LentStreamSend<Rc<()>, ()>>();
+/// ```
 #[must_use = "dropping a stream's sending part gives the stream up"]
-pub struct LentStreamSend<A, Ij> {
+pub struct LentStreamSend<A, Ij, H: StreamHolder = Exclusive> {
     lender: A,
     stream_id: StreamId,
+    /// `None` only once it was let go or moved on.
+    holder: Option<H>,
     give_back: fn(&A, StreamId),
     places: PhantomData<fn() -> Ij>,
 }
@@ -145,6 +175,7 @@ impl<A, Ij> LentStreamSend<A, Ij> {
         Self {
             lender,
             stream_id,
+            holder: Some(Exclusive::default()),
             // once the layer ended there is nothing to give back to
             give_back: |lender, id| {
                 let _ = lender.with(|set, publish| {
@@ -157,22 +188,87 @@ impl<A, Ij> LentStreamSend<A, Ij> {
 }
 
 /// Nothing of it is pinned.
-impl<A, Ij> Unpin for LentStreamSend<A, Ij> {}
+impl<A, Ij, H: StreamHolder> Unpin for LentStreamSend<A, Ij, H> {}
 
-/// The set hears that the application no longer holds the sending part.
-impl<A, Ij> Drop for LentStreamSend<A, Ij> {
-    fn drop(&mut self) {
-        (self.give_back)(&self.lender, self.stream_id);
+impl<A, Ij> LentStreamSend<A, Ij> {
+    /// The same handle, held as `H` says.
+    fn held_by<H>(mut self) -> LentStreamSend<A, Ij, H>
+    where
+        A: Clone,
+        H: StreamHolder + From<Exclusive>,
+    {
+        LentStreamSend {
+            lender: self.lender.clone(),
+            stream_id: self.stream_id,
+            holder: self.holder.take().map(H::from),
+            give_back: self.give_back,
+            places: PhantomData,
+        }
     }
 }
 
-impl<A, Ij> StreamIdAccess for LentStreamSend<A, Ij> {
+/// The copies stay on one thread.
+impl<A: Clone, Ij> IntoShared<LocalShare> for LentStreamSend<A, Ij> {
+    type Shared = LentStreamSend<A, Ij, RcCounted>;
+
+    fn into_shared(self) -> Self::Shared {
+        self.held_by()
+    }
+}
+
+/// Each copy has its own clone of the entry, so the entry need not be [`Sync`].
+impl<A: Clone + Send, Ij> IntoShared<SendShare> for LentStreamSend<A, Ij> {
+    type Shared = LentStreamSend<A, Ij, ArcCounted>;
+
+    fn into_shared(self) -> Self::Shared {
+        self.held_by()
+    }
+}
+
+impl<A: Clone + Send + Sync, Ij> IntoShared<SyncShare> for LentStreamSend<A, Ij> {
+    type Shared = LentStreamSend<A, Ij, ArcCounted>;
+
+    fn into_shared(self) -> Self::Shared {
+        self.held_by()
+    }
+}
+
+/// A clone holds the same part.
+impl<A: Clone, Ij, H: StreamHolder + Clone> Clone for LentStreamSend<A, Ij, H> {
+    fn clone(&self) -> Self {
+        Self {
+            lender: self.lender.clone(),
+            stream_id: self.stream_id,
+            holder: self.holder.clone(),
+            give_back: self.give_back,
+            places: PhantomData,
+        }
+    }
+}
+
+impl<A, Ij, H: StreamHolder> IsExclusive for LentStreamSend<A, Ij, H> {
+    fn is_exclusive(&self) -> bool {
+        self.holder.as_ref().is_some_and(H::is_exclusive)
+    }
+}
+
+/// The last holder has the set hear that the application no longer holds the
+/// sending part.
+impl<A, Ij, H: StreamHolder> Drop for LentStreamSend<A, Ij, H> {
+    fn drop(&mut self) {
+        if self.holder.take().is_some_and(H::let_go) {
+            (self.give_back)(&self.lender, self.stream_id);
+        }
+    }
+}
+
+impl<A, Ij, H: StreamHolder> StreamIdAccess for LentStreamSend<A, Ij, H> {
     fn stream_id(&self) -> StreamId {
         self.stream_id
     }
 }
 
-impl<A, Ij> fmt::Debug for LentStreamSend<A, Ij> {
+impl<A, Ij, H: StreamHolder> fmt::Debug for LentStreamSend<A, Ij, H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LentStreamSend")
             .field("stream_id", &self.stream_id)
@@ -182,7 +278,7 @@ impl<A, Ij> fmt::Debug for LentStreamSend<A, Ij> {
 
 /// What a part that adds a way to reset streams gives the writer its
 /// capability through.
-impl<A, Lc, K, Rs, P, E, Ij> LentStreamSend<A, Ij>
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> LentStreamSend<A, Ij, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -235,7 +331,7 @@ where
     }
 }
 
-impl<A, Lc, K, Rs, P, E, Ij> StreamWrite for LentStreamSend<A, Ij>
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> StreamWrite for LentStreamSend<A, Ij, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -306,7 +402,7 @@ where
     }
 }
 
-impl<A, Lc, K, Rs, P, E, Ij> ResetStream for LentStreamSend<A, Ij>
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> ResetStream for LentStreamSend<A, Ij, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
