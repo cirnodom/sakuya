@@ -66,8 +66,9 @@ fn an_address_is_held_by_its_interface_and_a_loopback_prefix_by_the_loopback_one
     let mut interfaces = interfaces();
     assert_eq!(interfaces.holders(ip("192.0.2.5")), [index(2)]);
     assert_eq!(interfaces.holders(ip("::1")), [index(1)]);
-    assert_eq!(interfaces.holders(ip("127.0.0.5")), [index(1)]);
-    // Only a loopback interface has the rest of its prefix too.
+    // Only a loopback interface has the rest of its prefix too, on some systems.
+    let by_prefix = Vec::from_iter(LOOPBACK_TAKES_ITS_PREFIXES.then_some(index(1)));
+    assert_eq!(interfaces.holders(ip("127.0.0.5")), by_prefix);
     assert_eq!(interfaces.holders(ip("192.0.2.6")), []);
     assert_eq!(interfaces.holders(ip("::2")), []);
 

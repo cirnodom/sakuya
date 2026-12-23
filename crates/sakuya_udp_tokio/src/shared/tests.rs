@@ -26,12 +26,21 @@ use sakuya_link::{
 use super::{Charge, QueuedPayload, Shared, lock};
 use crate::{
     BindingEndedError, ConnectError, LinkEndedError, SocketFailedError, UdpBinding,
-    UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver, link::SystemError, sys,
+    UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver, link::SystemError,
+    receive_pool::BLOCK_SIZE, sys,
 };
 
-/// The bytes of a large datagram: four of them, and the start of the
-/// block, leave less than a receive's room in a block.
-const LARGE: usize = 60_000;
+/// The bytes of a large datagram. The send buffer of macOS takes none above
+/// 9216.
+const LARGE: usize = if cfg!(target_os = "macos") {
+    9_000
+} else {
+    60_000
+};
+
+/// How many large datagrams a block takes: with the start of the block, they
+/// leave less than a receive's room in it.
+const LARGE_PER_BLOCK: usize = (BLOCK_SIZE - sys::RECEIVE_SIZE).div_ceil(LARGE);
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -109,12 +118,12 @@ fn the_blocks_of_an_accepted_link_are_reused_once_its_datagrams_are_dropped() {
         let to_client = accepted(&server, &to_server).await;
         let large = vec![7; LARGE];
 
-        for _ in 0..12 {
+        for _ in 0..3 * LARGE_PER_BLOCK {
             send(&to_server, &large).await;
             let datagram = within(to_client.recv()).await.unwrap();
             assert_eq!(datagram.payload().len(), LARGE);
         }
-        // Four datagrams to a block: the third block is the first again.
+        // The third block is the first again.
         assert_eq!(server.shared().pool_counts(), (2, 1));
     });
 }
@@ -132,7 +141,7 @@ fn a_datagram_kept_keeps_its_block_from_being_reused() {
 
         send(&to_server, &large).await;
         let kept = within(to_client.recv()).await.unwrap();
-        for _ in 1..12 {
+        for _ in 1..3 * LARGE_PER_BLOCK {
             send(&to_server, &large).await;
             drop(within(to_client.recv()).await.unwrap());
         }

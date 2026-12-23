@@ -22,6 +22,27 @@ use sakuya_udp_tokio::{
 
 type Binding = UdpBinding<TokioClock>;
 
+/// The most datagrams one send takes: macOS has no GSO.
+const MAX_BATCH: usize = if cfg!(target_os = "macos") { 1 } else { 64 };
+
+/// The most bytes of an IPv4 datagram over the loopback interface: what the
+/// length field can say, or what the send buffer takes on macOS.
+const LARGEST_V4: usize = if cfg!(target_os = "macos") {
+    9_216
+} else {
+    65_507
+};
+
+/// The most bytes of an IPv6 datagram over the loopback interface. On Linux its
+/// MTU, less the headers, is below what the length field can say.
+const LARGEST_V6: usize = if cfg!(target_os = "macos") {
+    9_216
+} else if cfg!(target_os = "linux") {
+    65_536 - 48
+} else {
+    65_527
+};
+
 fn run(test: impl Future<Output = ()>) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -234,8 +255,8 @@ fn a_batch_of_equal_datagrams_arrives_as_its_datagrams() {
         // GSO takes the datagrams of the first one's size, and the shorter
         // one that ends them.
         let accepted = within(to_server.send(&batch)).await.unwrap();
-        assert_eq!(accepted.count.get(), 4);
-        send_all(&to_server, &batch[4..]).await;
+        assert_eq!(accepted.count.get(), 4.min(MAX_BATCH));
+        send_all(&to_server, &batch[accepted.count.get()..]).await;
         for sent in &batch {
             let (payload, ecn) = receive(&to_client).await;
             assert_eq!(payload, sent.payload);
@@ -321,9 +342,8 @@ fn ipv6_links_carry_datagrams_and_their_ecn() {
             receive(&to_client).await,
             (b"v6".to_vec(), Some(EcnCodepoint::Ect1))
         );
-        // The MTU of the loopback interface, less the headers.
-        assert_eq!(to_client.max_datagram_size().unwrap(), 65_536 - 48);
-        assert_eq!(to_server.max_datagram_size().unwrap(), 65_536 - 48);
+        assert_eq!(to_client.max_datagram_size().unwrap(), LARGEST_V6);
+        assert_eq!(to_server.max_datagram_size().unwrap(), LARGEST_V6);
     });
 }
 
@@ -333,10 +353,8 @@ fn a_datagram_of_the_size_limit_arrives_and_no_limit_is_past_what_udp_carries() 
         let server = bind(v4());
         let client = bind(v4());
         let link = within(client.connect(reach(&server))).await.unwrap();
-        // The loopback interface's MTU leaves room for more than the length
-        // field of IPv4 can say.
         let limit = link.max_datagram_size().unwrap();
-        assert_eq!(limit, 65_507);
+        assert_eq!(limit, LARGEST_V4);
         let payload = vec![7; limit];
         send_all(
             &link,
@@ -539,14 +557,15 @@ fn a_datagram_the_kernel_refuses_for_its_peer_leaves_gso_and_ecn_on() {
             datagram(b"size", EcnMarking::Ect0),
         ];
 
-        // The kernel refuses to send to port 0 with EINVAL, as it refuses
-        // GSO or ECN it cannot do.
+        // Linux refuses to send to port 0 with EINVAL, as it refuses GSO or
+        // ECN it cannot do. Windows sends there as to any other port.
         let nowhere = within(client.connect(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
             .await
             .unwrap();
         let refused = within(nowhere.send(&batch)).await;
-        assert!(
+        assert_eq!(
             matches!(refused, Err(SendDatagramError::Refused { .. })),
+            !cfg!(windows),
             "{refused:?}"
         );
         assert!(nowhere.may_mark_ecn());
@@ -555,7 +574,9 @@ fn a_datagram_the_kernel_refuses_for_its_peer_leaves_gso_and_ecn_on() {
         let accepted = within(to_server.send(&batch))
             .await
             .expect("the batch is sent");
-        assert_eq!(accepted.count.get(), 2, "one GSO send carries both");
+        let in_one_send = batch.len().min(MAX_BATCH);
+        assert_eq!(accepted.count.get(), in_one_send, "GSO carries both");
+        send_all(&to_server, &batch[in_one_send..]).await;
         let to_client = within(server.accept()).await.unwrap();
         assert_eq!(
             receive(&to_client).await,

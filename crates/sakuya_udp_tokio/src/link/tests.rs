@@ -22,7 +22,7 @@ use crate::{
     },
     network::{InterfaceFacts, Interfaces, Update},
     shared::lock,
-    sys::Failure,
+    sys::{Failure, MAX_GSO_SEGMENTS},
 };
 
 #[derive(Clone)]
@@ -203,9 +203,13 @@ fn link_gso_fallback_is_isolated_per_link() {
         let accepted_a = link_a.send(&batch).await.unwrap();
         assert_eq!(accepted_a.count.get(), 1);
 
-        // Link B stays enabled and sends the whole GSO batch in one send.
+        // Link B stays enabled and sends the whole GSO batch in one send, where
+        // the system has GSO.
         let accepted_b = link_b.send(&batch).await.unwrap();
-        assert_eq!(accepted_b.count.get(), 2);
+        assert_eq!(accepted_b.count.get(), batch.len().min(MAX_GSO_SEGMENTS));
+        for rest in &batch[accepted_b.count.get()..] {
+            link_b.send(&[*rest]).await.unwrap();
+        }
         assert_eq!(gso_state(link_b.entry()), LinkGsoState::Enabled);
 
         let accepted_link_b = server_b.accept().await.unwrap();
@@ -491,6 +495,8 @@ fn dropped_probing_future_restores_paused_and_allows_subsequent_probe() {
     assert_eq!(gso_state(&entry), LinkGsoState::Enabled);
 }
 
+// Windows sends to port 0 as to any other.
+#[cfg(not(windows))]
 #[test]
 fn non_gso_refusal_during_probe_restores_paused_without_escalating_backoff() {
     run(async {
