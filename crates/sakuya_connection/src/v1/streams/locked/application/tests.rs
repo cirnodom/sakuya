@@ -12,6 +12,7 @@ use std::{
 
 use bytes::Bytes;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+use nitori_sync::{IntoShared, SyncShare};
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
 use sakuya_stream_v1::{connection::CloseReason, send_options::urgency::Urgency};
 use sakuya_var_int::VarIntField;
@@ -29,10 +30,12 @@ use sakuya_wire_v1::{
     },
 };
 
-use super::super::tests::{
-    TestPublisher, TestTypes, lent, publisher, stream_waiters::ShareStreamFuture,
-};
+use super::super::tests::{TestPublisher, TestTypes, lent, publisher, share_lender::ShareLender};
 use super::*;
+use crate::v1::application_handles::{
+    layer_call::{LayerCall, LayerLender},
+    stream_layer::ApplicationStreams,
+};
 use crate::v1::events::{
     DataLocation, DataMovedAdditionalInfo, StreamDataMoved, StreamStateChange,
 };
@@ -131,52 +134,49 @@ type TestWriter<E> = WriterOf<(), Ticket, Rfc9000StreamResets, Urgency, Intake, 
 type TestReader<A, E> =
     ReaderOf<(), Ticket, Rfc9000StreamResets, Urgency, Intake, <A as LayerSelection>::Role, E>;
 
-/// The operations of the capabilities, on the set's handle.
+/// The entry to the layer of a set that gives its events through `E`.
+type Lender<E> = ShareLender<(), Ticket, Intake, Rfc9000StreamResets, Urgency, E>;
+
+/// The operations of the set, called on its layer.
 #[allow(clippy::type_complexity)] // a writer and a reader
 impl<A: LayerSelection, E: SharedEvents> LayerWith<A, E> {
-    fn open_bi(
-        &self,
-    ) -> impl Future<Output = Result<(TestWriter<E>, TestReader<A, E>), LayerEndedError<()>>> + '_
-    {
-        ShareStreamFuture::new(Arc::clone(&self.set.shared), |shared, waiter| {
-            waited(open_bi_now(shared, Some(waiter)))
-        })
+    fn lender(&self) -> Lender<E> {
+        ShareLender(Arc::clone(&self.set.shared))
+    }
+
+    fn open_bi(&self) -> LayerCall<Lender<E>, operations::OpenBi<A::Role>> {
+        LayerCall::new(
+            self.lender(),
+            <SetOf<E> as ApplicationStreams<Lender<E>, (), A::Role>>::open_bi(),
+        )
     }
 
     fn try_open_bi(&self) -> Result<(TestWriter<E>, TestReader<A, E>), TryOpenStreamError<()>> {
-        tried(open_bi_now(&self.set.shared, None))
+        let lender = self.lender();
+        lender.with(|set, publish| {
+            <SetOf<E> as ApplicationStreams<_, (), A::Role>>::try_open_bi(set, publish, &lender)
+        })?
     }
 
     fn try_open_uni(&self) -> Result<TestWriter<E>, TryOpenStreamError<()>> {
-        tried(open_uni_now::<_, _, _, _, _, A::Role, _>(
-            &self.set.shared,
-            None,
-        ))
+        let lender = self.lender();
+        lender.with(|set, publish| {
+            <SetOf<E> as ApplicationStreams<_, (), A::Role>>::try_open_uni(set, publish, &lender)
+        })?
     }
 
-    fn accept_bi(
-        &self,
-    ) -> impl Future<Output = Result<(TestWriter<E>, TestReader<A, E>), LayerEndedError<()>>> + '_
-    {
-        ShareStreamFuture::new(Arc::clone(&self.set.shared), poll_accept_bi)
+    fn accept_bi(&self) -> LayerCall<Lender<E>, operations::AcceptBi<A::Role>> {
+        LayerCall::new(
+            self.lender(),
+            <SetOf<E> as ApplicationStreams<Lender<E>, (), A::Role>>::accept_bi(),
+        )
     }
 
-    fn accept_uni(
-        &self,
-    ) -> impl Future<Output = Result<TestReader<A, E>, LayerEndedError<()>>> + '_ {
-        ShareStreamFuture::new(Arc::clone(&self.set.shared), poll_accept_uni)
-    }
-
-    /// As [`accept_uni`](Self::accept_uni), with a future that holds what
-    /// it needs.
-    fn accept_uni_owned(
-        &self,
-    ) -> impl Future<Output = Result<TestReader<A, E>, LayerEndedError<()>>> + 'static
-    where
-        A: 'static,
-        E: 'static,
-    {
-        ShareStreamFuture::new(Arc::clone(&self.set.shared), poll_accept_uni)
+    fn accept_uni(&self) -> LayerCall<Lender<E>, operations::AcceptUni<A::Role>> {
+        LayerCall::new(
+            self.lender(),
+            <SetOf<E> as ApplicationStreams<Lender<E>, (), A::Role>>::accept_uni(),
+        )
     }
 }
 
@@ -483,7 +483,7 @@ fn a_write_without_connection_credit_waits_for_max_data() {
 fn every_holder_that_waits_is_woken() {
     let (mut set, layer, _intake, mut publish) = client(100, 1000);
     let (_writer, reader) = layer.try_open_bi().expect("a stream");
-    let first = reader.into_shared::<Arc<StreamReaderCredential>>();
+    let first = IntoShared::<SyncShare>::into_shared(reader);
     let second = first.clone();
     let maximum = NonZeroUsize::new(64).expect("not zero");
     let (first_wakes, first_waker) = counting();
@@ -724,7 +724,7 @@ fn the_application_and_the_driver_take_the_locks_without_deadlock() {
 #[test]
 fn an_owned_accept_goes_to_another_thread() {
     let (mut set, layer, _intake, mut publish) = client(100, 1000);
-    let accept = layer.accept_uni_owned();
+    let accept = layer.accept_uni();
     drop(layer);
     let accepting = thread::spawn(move || block_on(accept).map(|reader| reader.stream_id));
     lent(&mut set)
@@ -1358,6 +1358,7 @@ mod data_blocked;
 mod local_end;
 mod read_write;
 mod send_buffer_limit;
+mod sharing;
 mod stop_sending;
 mod wakes;
 
@@ -1644,7 +1645,7 @@ fn a_reset_stream_keeps_no_waker_of_its_waiting_write() {
 fn every_writer_of_a_stream_that_waits_for_connection_credit_is_woken() {
     let (mut set, layer, _intake, mut publish) = client(1000, 0);
     let (writer, _reader) = layer.try_open_bi().expect("a stream");
-    let first = writer.into_shared::<Arc<StreamWriterCredential>>();
+    let first = IntoShared::<SyncShare>::into_shared(writer);
     let second = first.clone();
     let (first_wakes, first_waker) = counting();
     let (second_wakes, second_waker) = counting();

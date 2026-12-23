@@ -38,7 +38,7 @@
 //!   then reports that end without changing the part, the set or the
 //!   intents.
 //!
-//! Once the last holder of a credential drops its share or capability, the
+//! Once the last holder of a part drops its share or capability, the
 //! part is given up: the writer's tells the sending part its writer was
 //! abandoned, the reader's that its reader was dropped; the parts'
 //! termination policies decide what follows. A part held through the
@@ -90,8 +90,8 @@ use sakuya_wire_v1::{
 };
 
 use super::{
-    LockedStreamEnd, LockedStreamSetHandle, ReceivingPart, SendingPart, SetStateOf, StreamSetShare,
-    lock,
+    LockedStreamEnd, LockedStreamSetHandle, MutexGuard, ReceivingPart, SendingPart, SetStateOf,
+    StreamSetShare, lock,
 };
 use crate::v1::streams::set_state::{
     ChunkOf, ConnectionReceive, ReadErrorOf, ReceivingEnd, SendingEnd, WriteLimitReasonOf,
@@ -113,7 +113,6 @@ use crate::{
         CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         application_handles::{
             connection::LayerSelectionOf,
-            credential::CredentialPointer,
             entry::LayerLoan,
             established_layer::{
                 AcceptDetachedStreams, EstablishedLayerHandle, LayerSelection, OpenDetachedStreams,
@@ -123,14 +122,14 @@ use crate::{
             stream::{
                 AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamWrite,
                 StreamWriter,
+                holder::{Exclusive, StreamHolder},
             },
         },
         events::{EventInitiator, NoEvents, SharedEvents},
         send::SendTypes,
         send_planning::{ComponentPublishing, HostSendStrategyTypes, PublisherOf},
         streams::{
-            StreamReaderCredential, StreamSet, StreamWaiter, StreamWaiterToken,
-            StreamWriterCredential, StreamsOf,
+            StreamSet, StreamWaiter, StreamWaiterToken, StreamsOf,
             native_set::{DriverStreamSetOf, StreamSetPositions},
             send::StreamIntent,
         },
@@ -142,6 +141,9 @@ use sakuya_stream_v1::connection_send_credit::{
 
 #[cfg(test)]
 mod tests;
+
+pub mod operations;
+mod sharing;
 
 // ---- what one operation on a part reaches ----
 
@@ -565,13 +567,12 @@ impl<Lc, K, H: Clone, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E>
 /// This side's share of a stream's sending part in a [`LockedStreamSet`]
 /// (`LockedStreamSendShare`), which a [`StreamWriter`] holds apart from the
 /// connection: the part, the set's shared state, with the handle `H` of the
-/// strategy's intake its intents are published through, and the pointer `C`
-/// to the credential of the writer ([`CredentialPointer`]).
+/// strategy's intake its intents are published through, and `C` how the part
+/// is held ([`StreamHolder`]).
 ///
-/// It can be cloned where `C` can: opened or accepted with the credential
-/// itself, it is turned into one with a shared credential by
-/// [`into_shared`](Self::into_shared). Once the last holder of the
-/// credential drops its share, the writer gives the stream up.
+/// It is opened or accepted held alone; [`IntoShared`](nitori_sync::IntoShared) makes one that can be
+/// cloned. Once the last holder drops its share, the writer gives the stream
+/// up.
 ///
 /// [`LockedStreamSet`]: super::LockedStreamSet
 pub struct LockedStreamSendShare<
@@ -581,17 +582,17 @@ pub struct LockedStreamSendShare<
     P,
     H,
     E = NoEvents,
-    C = StreamWriterCredential,
+    C: StreamHolder = Exclusive,
 > where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamWriterCredential>,
 {
     part: SendingPart<Lc, K, Rs, P>,
+    stream_id: StreamId,
     pub(super) shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    /// `None` only once it was handed back or moved on.
-    credential: Option<C>,
+    /// `None` only once it was let go or moved on.
+    holder: Option<C>,
 }
 
 /// This side's share of a stream's receiving part in a [`LockedStreamSet`]
@@ -611,17 +612,16 @@ pub struct LockedStreamReceiveShare<
     H,
     Ro,
     E = NoEvents,
-    C = StreamReaderCredential,
+    C: StreamHolder = Exclusive,
 > where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamReaderCredential>,
 {
     part: ReceivingPart<Lc, K, Rs, P>,
     stream_id: StreamId,
     shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    credential: Option<C>,
+    holder: Option<C>,
     role: PhantomData<fn() -> Ro>,
 }
 
@@ -631,7 +631,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamWriterCredential>,
+    C: StreamHolder,
 {
 }
 
@@ -642,42 +642,43 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamReaderCredential>,
+    C: StreamHolder,
 {
 }
 
-/// A clone holds the same credential, and is a writer of the same stream.
+/// A clone is a writer of the same stream.
 impl<Lc, K, Rs: StreamResets, P, H, E, C> Clone for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamWriterCredential> + Clone,
-{
-    fn clone(&self) -> Self {
-        Self {
-            part: Arc::clone(&self.part),
-            shared: Arc::clone(&self.shared),
-            credential: self.credential.clone(),
-        }
-    }
-}
-
-/// A clone holds the same credential, and is a reader of the same stream.
-impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> Clone
-    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
-where
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    E: SharedEvents,
-    C: CredentialPointer<StreamReaderCredential> + Clone,
+    C: StreamHolder + Clone,
 {
     fn clone(&self) -> Self {
         Self {
             part: Arc::clone(&self.part),
             stream_id: self.stream_id,
             shared: Arc::clone(&self.shared),
-            credential: self.credential.clone(),
+            holder: self.holder.clone(),
+        }
+    }
+}
+
+/// A clone is a reader of the same stream.
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> Clone
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    E: SharedEvents,
+    C: StreamHolder + Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            part: Arc::clone(&self.part),
+            stream_id: self.stream_id,
+            shared: Arc::clone(&self.shared),
+            holder: self.holder.clone(),
             role: PhantomData,
         }
     }
@@ -689,7 +690,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamWriterCredential>,
+    C: StreamHolder,
 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LockedStreamSendShare")
@@ -703,7 +704,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamReaderCredential>,
+    C: StreamHolder,
 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LockedStreamReceiveShare")
@@ -717,7 +718,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamWriterCredential>,
+    C: StreamHolder,
 {
     /// What its operations reach.
     pub(super) fn access(&self) -> SendingAccess<'_, Lc, K, Rs, P, H, E> {
@@ -762,63 +763,18 @@ where
     }
 }
 
-impl<Lc, K, Rs: StreamResets, P, H, E> LockedStreamSendShare<Lc, K, Rs, P, H, E>
-where
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    E: SharedEvents,
-{
-    /// The same share with the credential behind the shared pointer `Q`
-    /// ([`Arc`] or [`Rc`](alloc::rc::Rc)), so that it can be cloned.
-    pub fn into_shared<Q>(mut self) -> LockedStreamSendShare<Lc, K, Rs, P, H, E, Q>
-    where
-        Q: CredentialPointer<StreamWriterCredential> + From<StreamWriterCredential>,
-    {
-        LockedStreamSendShare {
-            part: Arc::clone(&self.part),
-            shared: Arc::clone(&self.shared),
-            credential: self.credential.take().map(Q::from),
-        }
-    }
-}
-
-/// A writer with an independent share turns into one with a shared
-/// credential, which can be cloned.
-impl<Lc, K, Rs: StreamResets, P, H, E> StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E>>
-where
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    E: SharedEvents,
-{
-    /// The same writer with the credential behind the shared pointer `Q`
-    /// ([`LockedStreamSendShare::into_shared`]).
-    #[allow(clippy::type_complexity)] // a writer of seven type parameters
-    pub fn into_shared<Q>(self) -> StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E, Q>>
-    where
-        Q: CredentialPointer<StreamWriterCredential> + From<StreamWriterCredential>,
-    {
-        self.map_share(LockedStreamSendShare::into_shared)
-    }
-}
-
-/// The last holder of the credential gives the stream up when it drops its
-/// share.
+/// The last holder gives the stream up when it drops its share.
 impl<Lc, K, Rs: StreamResets, P, H, E, C> Drop for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamWriterCredential>,
+    C: StreamHolder,
 {
     /// Once the driver panicked, nothing is given up: the part is not
     /// changed any more.
     fn drop(&mut self) {
-        if self
-            .credential
-            .take()
-            .and_then(C::into_credential)
-            .is_some()
-        {
+        if self.holder.take().is_some_and(C::let_go) {
             self.access().give_up();
         }
     }
@@ -832,7 +788,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamWriterCredential>,
+    C: StreamHolder,
 {
     type Parameters = P;
     type Destination = AnyActiveLinkPath;
@@ -888,7 +844,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamWriterCredential>,
+    C: StreamHolder,
 {
     type CloseCause = Lc;
 
@@ -902,7 +858,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamReaderCredential>,
+    C: StreamHolder,
 {
     /// What its operations reach.
     fn access(&self) -> ReceivingAccess<'_, Lc, K, Rs, P, H, E> {
@@ -910,47 +866,19 @@ where
     }
 }
 
-impl<Lc, K, Rs: StreamResets, P, H, Ro, E> LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>
-where
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    E: SharedEvents,
-{
-    /// The same share with the credential behind the shared pointer `Q`
-    /// ([`Arc`] or [`Rc`](alloc::rc::Rc)), so that it can be cloned.
-    pub fn into_shared<Q>(mut self) -> LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, Q>
-    where
-        Q: CredentialPointer<StreamReaderCredential> + From<StreamReaderCredential>,
-    {
-        LockedStreamReceiveShare {
-            part: Arc::clone(&self.part),
-            stream_id: self.stream_id,
-            shared: Arc::clone(&self.shared),
-            credential: self.credential.take().map(Q::from),
-            role: PhantomData,
-        }
-    }
-}
-
-/// The last holder of the credential gives the reading up when it drops
-/// its share.
+/// The last holder gives the reading up when it drops its share.
 impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> Drop
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamReaderCredential>,
+    C: StreamHolder,
 {
     /// Once the driver panicked, nothing is given up: the part is not
     /// changed any more.
     fn drop(&mut self) {
-        if self
-            .credential
-            .take()
-            .and_then(C::into_credential)
-            .is_some()
-        {
+        if self.holder.take().is_some_and(C::let_go) {
             self.access().give_up();
         }
     }
@@ -963,7 +891,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamReaderCredential>,
+    C: StreamHolder,
 {
     type CloseCause = Lc;
 
@@ -978,7 +906,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamReaderCredential>,
+    C: StreamHolder,
 {
     fn abort_reading(&mut self, code: ApplicationErrorCode) {
         self.access().abort_reading(code);
@@ -994,7 +922,7 @@ nitori_call::family_receiver!(
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
         Ro,
         E: SharedEvents,
-        C: CredentialPointer<StreamReaderCredential>
+        C: StreamHolder
     ] for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 );
 
@@ -1005,7 +933,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamReaderCredential>,
+    C: StreamHolder,
 {
     type Error = ReadErrorOf<Lc, Rs>;
     type Metadata = ();
@@ -1039,7 +967,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamReaderCredential>,
+    C: StreamHolder,
 {
     type Chunk = ChunkOf;
 
@@ -1094,7 +1022,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamReaderCredential>,
+    C: StreamHolder,
 {
     /// Whether a STREAM frame of the stream arrived in a 0-RTT packet and
     /// was taken: data the client sent in 0-RTT, which an attacker may
@@ -1184,7 +1112,7 @@ where
         waiter: Option<StreamWaiter<'_>>,
         held: bool,
     ) -> Result<FoundStream<Lc, K, Rs, P>, OpenRefused<Lc>> {
-        let mut set = lock(&self.set);
+        let set = lock(&self.set);
         // once the driver panicked, the set is not changed any more
         if let Some(end) = self.panic_end().or(set.end.as_ref()) {
             if let Some(waiter) = waiter {
@@ -1192,11 +1120,22 @@ where
             }
             return Err(OpenRefused::Ended(end.clone()));
         }
+        self.open_in(set, directionality, publish, waiter, held)
+            .ok_or(OpenRefused::AtLimit)
+    }
+
+    /// As [`open_local`](Self::open_local), in `set`, whose layer has not
+    /// ended; `None` at the limit.
+    pub(super) fn open_in(
+        &self,
+        mut set: MutexGuard<'_, SetStateOf<Lc, K, Rs, P>>,
+        directionality: Directionality,
+        publish: &mut H,
+        waiter: Option<StreamWaiter<'_>>,
+        held: bool,
+    ) -> Option<FoundStream<Lc, K, Rs, P>> {
         let (opened, let_go) = set.open_local(directionality, waiter);
-        let opened = match opened {
-            Some(id) => Ok((id, self.create_local_stream(&mut set, id, held))),
-            None => Err(OpenRefused::AtLimit),
-        };
+        let opened = opened.map(|id| (id, self.create_local_stream(&mut set, id, held)));
         set.sync_intents(publish);
         drop(set);
         drop(let_go);
@@ -1214,11 +1153,23 @@ where
         waiter: StreamWaiter<'_>,
         held: bool,
     ) -> Poll<Result<FoundStream<Lc, K, Rs, P>, LayerEnd<Lc>>> {
-        let mut set = lock(&self.set);
+        let set = lock(&self.set);
         if let Some(end) = self.panic_end().or(set.end.as_ref()) {
             waiter.forget();
             return Poll::Ready(Err(end.clone()));
         }
+        self.accept_in(set, directionality, waiter, held).map(Ok)
+    }
+
+    /// As [`poll_accept`](Self::poll_accept), in `set`, whose layer has not
+    /// ended.
+    fn accept_in(
+        &self,
+        mut set: MutexGuard<'_, SetStateOf<Lc, K, Rs, P>>,
+        directionality: Directionality,
+        waiter: StreamWaiter<'_>,
+        held: bool,
+    ) -> Poll<FoundStream<Lc, K, Rs, P>> {
         let (accepted, let_go) = set.accept_peer(directionality, waiter);
         let accepted = accepted.map(|id| {
             if !set.receivers.contains_key(&id) {
@@ -1242,10 +1193,7 @@ where
         });
         drop(set);
         drop(let_go);
-        match accepted {
-            Some(accepted) => Poll::Ready(Ok(accepted)),
-            None => Poll::Pending,
-        }
+        accepted.map_or(Poll::Pending, Poll::Ready)
     }
 }
 
@@ -1289,15 +1237,16 @@ where
     let writer = sending.map(|part| {
         StreamWriter::new(LockedStreamSendShare {
             part,
+            stream_id: id,
             shared: Arc::clone(shared),
-            credential: Some(StreamWriterCredential::new(id)),
+            holder: Some(Exclusive::default()),
         })
     });
     let reader = receiving.map(|part| LockedStreamReceiveShare {
         part,
         stream_id: id,
         shared: Arc::clone(shared),
-        credential: Some(StreamReaderCredential::new(id)),
+        holder: Some(Exclusive::default()),
         role: PhantomData,
     });
     (writer, reader)

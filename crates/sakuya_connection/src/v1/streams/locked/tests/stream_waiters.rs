@@ -8,58 +8,44 @@ use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
 use std::task::{Context, Poll, Wake};
 
+use super::share_lender::ShareLender;
 use super::*;
-use crate::v1::streams::locked::application::OpenRefused;
+use crate::v1::application_handles::layer_call::{LayerCall, LayerOperation};
 
 /// The share of the tests' set.
 type Share = StreamSetShare<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents>;
 
-/// One try of a wait to open or to accept a stream on the set given.
-type ShareTry<Lc, K, H, Rs, P, E, R> = fn(
-    &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    StreamWaiter<'_>,
-) -> Poll<Result<R, LayerEndedError<Lc>>>;
+/// The entry to the layer of the tests' set.
+type Lender = ShareLender<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents>;
 
-/// The wait to open or to accept a stream on a set, as the handle of its
-/// layer waits: dropping it withdraws its registration.
-pub(in crate::v1::streams::locked) struct ShareStreamFuture<Lc, K, H, Rs: StreamResets, P, E, R> {
-    shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    waiting: Option<StreamWaiterToken>,
-    attempt: ShareTry<Lc, K, H, Rs, P, E, R>,
-}
+/// Opening a bidirectional stream, for its ID alone: nobody holds its parts.
+struct OpenBiId;
 
-impl<Lc, K, H, Rs: StreamResets, P, E, R> ShareStreamFuture<Lc, K, H, Rs, P, E, R> {
-    pub(in crate::v1::streams::locked) fn new(
-        shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-        attempt: ShareTry<Lc, K, H, Rs, P, E, R>,
-    ) -> Self {
-        Self {
-            shared,
-            waiting: None,
-            attempt,
-        }
+impl LayerOperation<Lender> for OpenBiId {
+    type Output = StreamId;
+    type WaitRegistration = StreamWaiterToken;
+
+    fn poll(
+        &mut self,
+        set: &mut TestSet,
+        (): &mut (),
+        _: &Lender,
+        wait: &mut Option<StreamWaiterToken>,
+        waker: &Waker,
+    ) -> Poll<StreamId> {
+        set.shared
+            .open_in(
+                lock(&set.shared.set),
+                Directionality::Bidirectional,
+                &mut TestPublish,
+                Some(StreamWaiter::new(wait, waker)),
+                true,
+            )
+            .map_or(Poll::Pending, |(id, _)| Poll::Ready(id))
     }
-}
 
-impl<Lc, K, H, Rs: StreamResets, P, E, R> Unpin for ShareStreamFuture<Lc, K, H, Rs, P, E, R> {}
-
-impl<Lc, K, H, Rs: StreamResets, P, E, R> Future for ShareStreamFuture<Lc, K, H, Rs, P, E, R> {
-    type Output = Result<R, LayerEndedError<Lc>>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = &mut *self;
-        (this.attempt)(
-            &this.shared,
-            StreamWaiter::new(&mut this.waiting, cx.waker()),
-        )
-    }
-}
-
-impl<Lc, K, H, Rs: StreamResets, P, E, R> Drop for ShareStreamFuture<Lc, K, H, Rs, P, E, R> {
-    fn drop(&mut self) {
-        if let Some(waiting) = self.waiting.take() {
-            self.shared.cancel_wait(waiting);
-        }
+    fn cancel_wait(set: &mut TestSet, wait: StreamWaiterToken) -> Option<Waker> {
+        set.shared.cancel_wait_unwoken(wait)
     }
 }
 
@@ -148,23 +134,8 @@ impl CountingWake {
     }
 }
 
-fn open_bi_future(
-    set: &LockedStreamSet<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents>,
-) -> ShareStreamFuture<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents, StreamId>
-{
-    ShareStreamFuture::new(Arc::clone(&set.shared), |shared, waiter| {
-        let opened = shared.open_local(
-            Directionality::Bidirectional,
-            &mut shared.intake.clone(),
-            Some(waiter),
-            true,
-        );
-        match opened {
-            Ok((id, _)) => Poll::Ready(Ok(id)),
-            Err(OpenRefused::AtLimit) => Poll::Pending,
-            Err(OpenRefused::Ended(end)) => Poll::Ready(Err(LayerEndedError::new(end))),
-        }
-    })
+fn open_bi_future(set: &TestSet) -> LayerCall<Lender, OpenBiId> {
+    LayerCall::new(ShareLender(Arc::clone(&set.shared)), OpenBiId)
 }
 
 #[test]

@@ -13,13 +13,12 @@ use std::{
 use bytes::Bytes;
 use nitori_driver::structure::KeyAddress;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+use nitori_sync::{IntoShared, SyncShare};
 use sakuya_connection::{
     kind::{LinkPath, LogicalPath},
     prelude::*,
     share::SoleLogicalPath,
-    v1::{
-        application_handles::established_layer::TryOpenStreamError, streams::StreamReaderCredential,
-    },
+    v1::application_handles::established_layer::TryOpenStreamError,
 };
 
 use super::{
@@ -222,7 +221,7 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_a_detached_stream(
                 .expect("the server grants streams");
             ready(writer.write_all_unpin(Bytes::from_static(b"ping"), ())).expect("written");
             writer.close().expect("the request ends");
-            client_stream = Some((writer, reader.into_shared::<Arc<StreamReaderCredential>>()));
+            client_stream = Some((writer, IntoShared::<SyncShare>::into_shared(reader)));
         }
         if server_layer.is_none()
             && let Poll::Ready(layer) = run.server_established()

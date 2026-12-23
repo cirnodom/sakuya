@@ -15,7 +15,7 @@ fn code(value: u32) -> ApplicationErrorCode {
 fn abandoning_wakes_the_other_readers_and_drops_what_was_not_read() {
     let (mut set, layer, _intake, mut publish) = client(100, 1000);
     let (_writer, reader) = layer.try_open_bi().expect("a stream");
-    let mut first = reader.into_shared::<Arc<StreamReaderCredential>>();
+    let mut first = IntoShared::<SyncShare>::into_shared(reader);
     let second = first.clone();
     let (wakes, waker) = counting();
     let mut cx = Context::from_waker(&waker);

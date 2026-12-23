@@ -13,7 +13,7 @@ fn a_reset_wakes_a_write_that_waits_through_another_share() {
     for (stream, connection) in LIMITS {
         let (_set, layer, _intake, _publish) = client(stream, connection);
         let (writer, _reader) = layer.try_open_bi().expect("a stream");
-        let mut first = writer.into_shared::<Arc<StreamWriterCredential>>();
+        let mut first = IntoShared::<SyncShare>::into_shared(writer);
         let mut second = first.clone();
         let (wakes, waker) = counting();
         let mut cx = Context::from_waker(&waker);
@@ -60,7 +60,7 @@ fn a_close_wakes_a_write_that_waits_through_another_share() {
     for (stream, connection) in LIMITS {
         let (_set, layer, _intake, _publish) = client(stream, connection);
         let (writer, _reader) = layer.try_open_bi().expect("a stream");
-        let mut first = writer.into_shared::<Arc<StreamWriterCredential>>();
+        let mut first = IntoShared::<SyncShare>::into_shared(writer);
         let mut second = first.clone();
         let (wakes, waker) = counting();
         let mut cx = Context::from_waker(&waker);
@@ -104,7 +104,7 @@ fn a_close_wakes_a_write_that_waits_through_another_share() {
 fn a_reset_ends_a_wait_for_acknowledgment_through_another_share() {
     let (_set, layer, _intake, _publish) = client(100, 1000);
     let (writer, _reader) = layer.try_open_bi().expect("a stream");
-    let mut first = writer.into_shared::<Arc<StreamWriterCredential>>();
+    let mut first = IntoShared::<SyncShare>::into_shared(writer);
     let mut second = first.clone();
     first.close().expect("the stream was open");
     let (wakes, waker) = counting();

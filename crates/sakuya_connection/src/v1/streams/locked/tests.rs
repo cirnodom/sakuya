@@ -2206,4 +2206,5 @@ mod extension_resets {
     }
 }
 
-pub(in crate::v1::streams::locked) mod stream_waiters;
+pub(super) mod share_lender;
+mod stream_waiters;

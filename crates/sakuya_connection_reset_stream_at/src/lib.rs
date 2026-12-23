@@ -457,7 +457,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
-    C: CredentialPointer<StreamWriterCredential>,
+    C: StreamHolder,
 {
     type CloseCause = Lc;
 
