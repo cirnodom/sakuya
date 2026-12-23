@@ -19,7 +19,7 @@ use tokio::{sync::mpsc, task::JoinHandle};
 type Tokens = AeadAddressTokens<AwsLcBackend>;
 type Settings = Configured<ServerConnectionConfig<ServerChoices, Parts>, ServerStarts>;
 
-pub(super) struct HostPlan<C = Settings, Tk = Tokens, P = LoadStatelessRetryPolicy> {
+pub struct HostPlan<C = Settings, Tk = Tokens, P = LoadStatelessRetryPolicy> {
     pub connection: C,
     pub tokens: Tk,
     pub policy: P,
@@ -28,7 +28,7 @@ pub(super) struct HostPlan<C = Settings, Tk = Tokens, P = LoadStatelessRetryPoli
 }
 
 impl<C, Tk, P> HostPlan<C, Tk, P> {
-    pub(super) fn new(connection: C, tokens: Tk, policy: P) -> Self {
+    pub fn new(connection: C, tokens: Tk, policy: P) -> Self {
         Self {
             connection,
             tokens,
@@ -39,9 +39,9 @@ impl<C, Tk, P> HostPlan<C, Tk, P> {
     }
 }
 
-pub(super) type Attempts<Tk = Tokens> = mpsc::Receiver<RegisteredInput<Udp, Tk>>;
+pub type Attempts<Tk = Tokens> = mpsc::Receiver<RegisteredInput<Udp, Tk>>;
 
-pub(super) struct Listening<C, Tk: AddressTokens<PeerOf<Udp>>, F> {
+pub struct Listening<C, Tk: AddressTokens<PeerOf<Udp>>, F> {
     pub endpoint: Endpoint<Udp>,
     pub connection: C,
     pub attempts: Attempts<Tk>,
@@ -60,12 +60,12 @@ fn receiver(queued: QueuedReceiver<Udp>) -> <Udp as EndpointChoices>::Unmatched 
 }
 
 // Neither consumer is kept on a client-only domain.
-pub(super) fn client_endpoint(config: EndpointConfig<Udp>) -> Endpoint<Udp> {
+pub fn client_endpoint(config: EndpointConfig<Udp>) -> Endpoint<Udp> {
     let queues = queued::<Udp>(NonZeroUsize::MIN);
     Endpoint::new(config, RoutingConfig::default(), receiver(queues.receiver)).unwrap()
 }
 
-pub(super) fn listen<C, Tk, P>(
+pub fn listen<C, Tk, P>(
     config: EndpointConfig<Udp>,
     plan: HostPlan<C, Tk, P>,
 ) -> Listening<C, Tk, impl Future<Output = ()> + 'static>
@@ -137,7 +137,7 @@ where
     }
 }
 
-pub(super) struct Running {
+pub struct Running {
     pub endpoint: Endpoint<Udp>,
     pub address: SocketAddr,
     pub connection: Settings,
@@ -145,15 +145,15 @@ pub(super) struct Running {
     pub drivers: (JoinHandle<()>, JoinHandle<()>),
 }
 
-pub(super) fn server() -> Running {
+pub fn server() -> Running {
     server_on(server_config())
 }
 
-pub(super) fn server_on(plan: HostPlan) -> Running {
+pub fn server_on(plan: HostPlan) -> Running {
     server_with_endpoint_config(endpoint_config(), plan)
 }
 
-pub(super) fn server_with_endpoint_config(config: EndpointConfig<Udp>, plan: HostPlan) -> Running {
+pub fn server_with_endpoint_config(config: EndpointConfig<Udp>, plan: HostPlan) -> Running {
     let Listening {
         endpoint,
         connection,

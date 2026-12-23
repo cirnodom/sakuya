@@ -12,19 +12,19 @@ use sakuya_endpoint_v1::{
 use tokio::sync::mpsc;
 
 #[derive(Clone, Copy)]
-pub(super) enum Kind {
+pub enum Kind {
     Host,
     Library,
 }
 
-pub(super) struct Receiver {
+pub struct Receiver {
     destination: Destination,
     // Sent after the synchronous callback returns from queueing or declining
     // an attempt. No consumer needs to poll an empty queue to infer readiness.
     observed: Option<mpsc::Sender<ConnectionId>>,
 }
 
-pub(super) fn unobserved(receiver: QueuedReceiver<Udp>) -> Receiver {
+pub fn unobserved(receiver: QueuedReceiver<Udp>) -> Receiver {
     Receiver {
         destination: Destination::Library(receiver),
         observed: None,
@@ -70,7 +70,7 @@ impl ReceiveUnmatched<Udp> for Receiver {
     }
 }
 
-pub(super) enum Inputs {
+pub enum Inputs {
     Host {
         queue: mpsc::Receiver<UnclaimedInitial<Udp>>,
         current: Option<UnclaimedInitial<Udp>>,
@@ -83,13 +83,13 @@ pub(super) enum Inputs {
     },
 }
 
-pub(super) struct Fixture {
-    pub(super) receiver: Receiver,
-    pub(super) inputs: Inputs,
-    pub(super) observed: mpsc::Receiver<ConnectionId>,
+pub struct Fixture {
+    pub receiver: Receiver,
+    pub inputs: Inputs,
+    pub observed: mpsc::Receiver<ConnectionId>,
 }
 
-pub(super) fn fixture(kind: Kind) -> Fixture {
+pub fn fixture(kind: Kind) -> Fixture {
     let (seen, observed) = mpsc::channel(8);
     let (destination, inputs) = match kind {
         Kind::Host => {
@@ -129,20 +129,20 @@ pub(super) fn fixture(kind: Kind) -> Fixture {
     }
 }
 
-pub(super) enum Loan<'a> {
+pub enum Loan<'a> {
     Host(&'a mut Option<UnclaimedInitial<Udp>>),
     Library(PendingInitial<'a, Udp>),
 }
 
 impl Loan<'_> {
-    pub(super) fn datagram(&self) -> &DatagramOf<Udp> {
+    pub fn datagram(&self) -> &DatagramOf<Udp> {
         match self {
             Self::Host(slot) => slot.as_ref().unwrap().datagram(),
             Self::Library(loan) => loan.datagram(),
         }
     }
 
-    pub(super) fn take(self) -> UnclaimedInitial<Udp> {
+    pub fn take(self) -> UnclaimedInitial<Udp> {
         match self {
             Self::Host(slot) => slot.take().unwrap(),
             Self::Library(loan) => loan.take(),
@@ -151,7 +151,7 @@ impl Loan<'_> {
 }
 
 impl Inputs {
-    pub(super) async fn next(&mut self) -> Option<Loan<'_>> {
+    pub async fn next(&mut self) -> Option<Loan<'_>> {
         match self {
             Self::Host { queue, current, .. } => {
                 if current.is_none() {
@@ -163,7 +163,7 @@ impl Inputs {
         }
     }
 
-    pub(super) fn pause(&self) {
+    pub fn pause(&self) {
         match self {
             Self::Host { paused, .. } => paused.store(true, Ordering::Release),
             Self::Library { control, .. } => {
