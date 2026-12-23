@@ -377,14 +377,12 @@ impl Interfaces {
 
 impl Interface {
     /// Whether it still has `address`, put on it at `created`. Another prefix length
-    /// or other end makes it no other address where the time shows that it stayed.
+    /// or other end makes it no other address. Where the system does not say when an
+    /// address was put there, it tells of each that goes.
     fn still_has(&self, address: &InterfaceAddress, created: Option<i64>) -> bool {
-        self.addresses.get(address) == Some(&created)
-            || created.is_some()
-                && self
-                    .addresses
-                    .iter()
-                    .any(|(new, at)| new.local == address.local && *at == created)
+        self.addresses
+            .iter()
+            .any(|(new, at)| new.local == address.local && *at == created)
     }
 
     fn has(&self, local: IpAddr) -> bool {

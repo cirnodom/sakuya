@@ -202,6 +202,29 @@ fn an_ipv6_address_with_a_new_other_end_is_the_same_one() {
 }
 
 #[test]
+fn an_address_read_again_with_another_prefix_length_is_the_same_one() {
+    // Some systems do not say when an address was put there.
+    for created in [Some(7), None] {
+        let local = ip("192.0.2.5");
+        let read = |prefix_length| {
+            let address = Update::Address {
+                interface: index(2),
+                address: address("192.0.2.5", prefix_length),
+                created,
+            };
+            vec![Update::Interface(index(2), facts("eth0")), address]
+        };
+        let mut interfaces = Interfaces::default();
+        interfaces.adopt(read(24));
+        let link = interfaces.attach(index(2), local).unwrap();
+        let tie = interfaces.tie_to_address(index(2), local).unwrap();
+        assert_eq!(interfaces.adopt(read(16)), Change::Facts, "{created:?}");
+        assert_eq!(interfaces.lost(&link), None, "{created:?}");
+        assert!(interfaces.holds(&tie), "{created:?}");
+    }
+}
+
+#[test]
 fn a_link_on_another_interface_than_its_address_depends_on_both() {
     let mut interfaces = interfaces();
     interfaces.apply(Update::Interface(index(3), facts("bridge0")));
