@@ -1159,6 +1159,12 @@ pub trait LinkPathSendPlanner<I: SendStrategyTypes>: Sized {
     /// sending call's waker, and wakes it when what the planner is told,
     /// or its own content, may change the plan; a strategy that shares an
     /// intake keeps a waker of its own for what the intake takes.
+    ///
+    /// A datagram with a PATH_CHALLENGE or PATH_RESPONSE frame is expanded to
+    /// 1200 bytes as it is written, or to what the anti-amplification limit
+    /// allows, whatever room the congestion window and pacing leave. To stay
+    /// within them, plan such a frame only when
+    /// [`capacity_for`](DatagramLimits::capacity_for) in flight covers that.
     fn poll_plan<'a>(
         &'a mut self,
         core: &'a mut Self::Core,

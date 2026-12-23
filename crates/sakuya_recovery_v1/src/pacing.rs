@@ -35,6 +35,9 @@ pub trait Pacer<I> {
     fn next_release(&self) -> Option<I>;
 
     /// The bytes that may go out, as of the latest refill.
+    ///
+    /// It has to reach one datagram of the maximum size in time, since a
+    /// datagram expanded to 1200 bytes waits until it covers that.
     fn allowance(&self) -> usize;
 
     /// Refills up to `at`. It returns whether the answer of

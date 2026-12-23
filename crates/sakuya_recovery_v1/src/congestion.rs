@@ -75,6 +75,10 @@ pub trait CongestionController<I> {
     type LossState: Clone;
 
     /// The congestion window, in bytes.
+    ///
+    /// Keep it at one datagram of the maximum size or more, as the minimum
+    /// window of RFC 9002 §7.2 does: a datagram that is expanded to 1200
+    /// bytes, as path validation's are, never goes in a smaller window.
     fn window(&self) -> usize;
 
     /// A packet that counts as in flight was sealed.

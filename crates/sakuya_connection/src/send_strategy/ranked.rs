@@ -151,7 +151,10 @@ use room_watch::RoomWatch;
 pub enum SendPriority {
     /// ACK frames.
     Acknowledgment,
-    /// PATH_CHALLENGE and PATH_RESPONSE frames.
+    /// PATH_CHALLENGE and PATH_RESPONSE frames. Their datagram is expanded
+    /// to 1200 bytes, unless the anti-amplification limit allows less (RFC
+    /// 9000 §8.2.1, §8.2.2), so they go once the congestion window and
+    /// pacing have room for that.
     PathValidation,
     /// CRYPTO and HANDSHAKE_DONE frames.
     Handshake,
@@ -2110,6 +2113,14 @@ where
                 && (self.overheads.expands_every_initial || class == FlightClass::InFlight)
             {
                 need = need.max(DatagramLimits::MINIMUM);
+                class_of_datagram = FlightClass::InFlight;
+            }
+            if rank.priority == SendPriority::PathValidation {
+                // unlike an Initial packet's, this datagram may be as short
+                // as the anti-amplification limit makes it
+                let expanded =
+                    DatagramLimits::MINIMUM.min(limits.capacity_for(FlightClass::AckOnly));
+                need = need.max(expanded);
                 class_of_datagram = FlightClass::InFlight;
             }
             let application_data = rank.priority == SendPriority::ApplicationData;

@@ -1,13 +1,23 @@
 //! How the PATH_CHALLENGE frames of the peer are answered (RFC 9000 §8.2.2).
 
+use std::time::Duration;
+
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::recovery::LinkPathCongestionState;
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_wire_v1::frame::{
     Frame,
     path_challenge::{PathChallengeFrame, codec::write_path_challenge_frame},
 };
 
-use super::connection::{ObservedLinkPathRole, Peer, Sent};
-use crate::fixtures::link;
+use super::{
+    connection::{ObservedLinkPathRole, Peer, Sent, recovery_at},
+    ecn::acknowledge,
+};
+use crate::{
+    common::{self, advance_to, ms},
+    fixtures::link,
+};
 
 /// The payload of a packet that challenges with each of `challenges`.
 fn challenges(challenges: impl IntoIterator<Item = [u8; 8]>) -> Vec<u8> {
@@ -122,4 +132,42 @@ fn challenges_with_the_same_data_are_each_answered_once() {
     // nothing is left to answer
     peer.pending();
     assert_eq!(answers(&peer.sent()).concat(), <[[u8; 8]; 0]>::default());
+}
+
+// The datagram of an answer is expanded to 1200 bytes, so a window with room
+// for the frame alone does not let it go (RFC 9002 §7).
+#[test]
+fn an_answer_waits_until_the_window_covers_its_expanded_datagram() {
+    /// Ten datagrams of 1200 bytes (RFC 9002 §7.2).
+    const INITIAL_WINDOW: usize = 10 * MIN_DATAGRAM_SIZE;
+
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let [first, second] = [[6; 8], [7; 8]];
+    peer.receive(&original, &challenges([first]));
+    let sent = peer.sent();
+    assert_eq!(answers(&sent), [vec![first]]);
+    let answered = sent.last().unwrap().number;
+
+    peer.server
+        .operate(&recovery_at(&original), |view| {
+            let congestion = ViewField::<LinkPathCongestionState<Duration>>::into_field(view);
+            let left = INITIAL_WINDOW - congestion.bytes_in_flight();
+            congestion.add_in_flight(left - (MIN_DATAGRAM_SIZE - 1));
+        })
+        .unwrap()
+        .expect("the link path has a recovery layer");
+    peer.receive(&original, &challenges([second]));
+    assert_eq!(answers(&peer.sent()), <[Vec<[u8; 8]>; 0]>::default());
+
+    // the acknowledgment gives the window the first answer's bytes back
+    advance_to(common::now() + ms(1));
+    acknowledge(&mut peer, &original, answered, 0, 0);
+    let sent = peer.sent();
+    assert_eq!(answers(&sent), [vec![second]]);
+    let answer = sent
+        .iter()
+        .find(|packet| !answers(core::slice::from_ref(packet)).is_empty())
+        .unwrap();
+    assert_eq!(answer.size, MIN_DATAGRAM_SIZE);
 }

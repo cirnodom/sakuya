@@ -22,6 +22,8 @@ use crate::{
     send_strategy::{InjectSendIntent, SendIntentHandle},
     v1::{
         Part,
+        path_response::PathResponseIntent,
+        path_validation::PathChallengeIntent,
         pmtu_probe::PmtuProbeIntent,
         send::{AckIntent, FrameSourceId, ProbePingIntent, SendItem, test_frame_source},
         streams::send::{StreamIntent, shortest_stream_frame},
@@ -238,6 +240,21 @@ fn piggyback_ack(space: PacketNumberSpaceKind) -> Intents {
 /// The driver's content of the PING of a probe of `space`.
 fn ping(space: PacketNumberSpaceKind) -> Intents {
     <Intents as InjectSendIntent<_, _>>::inject(ProbePingIntent::new(space))
+}
+
+/// The driver's content of a PATH_CHALLENGE and of a PATH_RESPONSE, each with
+/// its frame source.
+fn path_validation() -> [(Intents, FrameSourceId); 2] {
+    [
+        (
+            <Intents as InjectSendIntent<_, _>>::inject(PathChallengeIntent),
+            FrameSourceId::PathChallenge,
+        ),
+        (
+            <Intents as InjectSendIntent<_, _>>::inject(PathResponseIntent::new([1; 8])),
+            FrameSourceId::PathResponse,
+        ),
+    ]
 }
 
 /// The driver's content of a datagram size probe of `size` bytes.
@@ -628,6 +645,117 @@ fn a_client_initial_needs_room_for_the_whole_expanded_datagram() {
             vec![FrameSourceId::Ack(Initial)]
         )]
     );
+}
+
+// The datagram is expanded to 1200 bytes (RFC 9000 §8.2.1, §8.2.2), and
+// those count in flight.
+#[test]
+fn path_validation_needs_room_for_the_whole_expanded_datagram() {
+    for (content, source) in path_validation() {
+        let (mut core, mut planner) = setup(&ALL, 1199);
+        // nor does what ranks after it take the window it waits for
+        let content = driver([content, ping(ApplicationData)]);
+        let (_, waker) = waker();
+        pending(&mut planner, &mut core, &content, &waker);
+        assert_eq!(planner.observe(limits(1198)), PlanChange::None);
+        assert_eq!(planner.observe(limits(1200)), PlanChange::Possible);
+        let mut plan = ready(&mut planner, &mut core, &content, &waker);
+        assert_eq!(
+            walk(&mut plan, 10),
+            [(
+                PlannedPacketKind::OneRtt,
+                vec![source, FrameSourceId::ProbePing(ApplicationData)]
+            )]
+        );
+    }
+}
+
+#[test]
+fn path_validation_waits_for_pacing_to_release_the_whole_expanded_datagram() {
+    for (content, source) in path_validation() {
+        let (mut core, mut planner) = setup(&ALL, 12_000);
+        let paced = |allowance| DatagramLimits {
+            pacing_allowance: allowance,
+            pacing_release_pending: allowance < 1200,
+            ..limits(12_000)
+        };
+        let _ = planner.observe(paced(1199));
+        let content = driver([content]);
+        let (_, waker) = waker();
+        pending(&mut planner, &mut core, &content, &waker);
+        assert_eq!(planner.observe(paced(1200)), PlanChange::Possible);
+        let mut plan = ready(&mut planner, &mut core, &content, &waker);
+        assert_eq!(
+            walk(&mut plan, 10),
+            [(PlannedPacketKind::OneRtt, vec![source])]
+        );
+    }
+}
+
+#[test]
+fn an_acknowledgment_goes_while_path_validation_waits_for_the_window() {
+    for (content, _) in path_validation() {
+        let (mut core, mut planner) = setup(&ALL, 1199);
+        let content = driver([content, ack(ApplicationData)]);
+        let (_, waker) = waker();
+        let mut plan = ready(&mut planner, &mut core, &content, &waker);
+        assert_eq!(
+            walk(&mut plan, 10),
+            [(
+                PlannedPacketKind::OneRtt,
+                vec![FrameSourceId::Ack(ApplicationData)]
+            )]
+        );
+    }
+}
+
+// Only the anti-amplification limit lets the datagram be smaller, as on a
+// candidate, whose window and pacing hold nothing back.
+#[test]
+fn path_validation_goes_in_what_the_anti_amplification_limit_leaves() {
+    for (content, source) in path_validation() {
+        let (mut core, mut planner) = setup(&ALL, usize::MAX);
+        let credited = |window| DatagramLimits {
+            anti_amplification_credit: Some(500),
+            ..limits(window)
+        };
+        let content = driver([content]);
+        let (_, waker) = waker();
+        // the window has to cover what the credit lets it be expanded to
+        let _ = planner.observe(credited(499));
+        pending(&mut planner, &mut core, &content, &waker);
+        for window in [500, usize::MAX] {
+            let _ = planner.observe(credited(window));
+            let mut plan = ready(&mut planner, &mut core, &content, &waker);
+            assert_eq!(
+                walk(&mut plan, 10),
+                [(PlannedPacketKind::OneRtt, vec![source])],
+                "window {window}"
+            );
+        }
+    }
+}
+
+#[test]
+fn path_validation_goes_past_the_window_on_a_probe_permit() {
+    for (content, source) in path_validation() {
+        let (mut core, mut planner) = setup(&ALL, 0);
+        let content = driver([content]);
+        let (_, waker) = waker();
+        pending(&mut planner, &mut core, &content, &waker);
+        assert_eq!(
+            planner.observe(DatagramLimits {
+                probe_permits: 1,
+                ..limits(0)
+            }),
+            PlanChange::Possible
+        );
+        let mut plan = ready(&mut planner, &mut core, &content, &waker);
+        assert_eq!(
+            walk(&mut plan, 10),
+            [(PlannedPacketKind::OneRtt, vec![source])]
+        );
+    }
 }
 
 #[test]
