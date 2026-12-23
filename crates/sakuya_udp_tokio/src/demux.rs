@@ -305,3 +305,6 @@ pub(crate) fn new_entry<C: MonotonicClock + 'static>(
         charge: Mutex::new(charge),
     })
 }
+
+#[cfg(test)]
+mod tests;

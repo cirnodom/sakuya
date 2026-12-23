@@ -18,7 +18,7 @@ pub(crate) use self::{
     network_watch::NetworkWatch,
     udp_socket::{
         ADDRESS_IN_USE, ADDRESS_NOT_AVAILABLE, BAD_SOCKET, ControlSpace, INTERFACE_GONE, IoSocket,
-        MAX_GSO_BYTES, MAX_GSO_SEGMENTS, failure, open_at, source_towards,
+        MAX_GSO_BYTES, MAX_GSO_SEGMENTS, failure, open_at,
     },
 };
 

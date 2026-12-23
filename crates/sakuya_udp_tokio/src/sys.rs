@@ -3,8 +3,13 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(any(test, target_os = "macos"))]
+// What needs no system call is tested on every system that has the types.
+#[cfg(any(all(test, unix), target_os = "macos"))]
 mod macos;
+#[cfg(any(test, not(target_os = "linux")))]
+mod source_address;
+#[cfg(any(test, windows))]
+mod windows;
 
 use std::{
     io::IoSlice,
@@ -23,7 +28,13 @@ pub(crate) use self::linux::{
 pub(crate) use self::macos::{
     ADDRESS_IN_USE, ADDRESS_NOT_AVAILABLE, BAD_SOCKET, ControlSpace, INTERFACE_GONE, IoSocket,
     LOOPBACK_TAKES_ITS_PREFIXES, MAX_GSO_BYTES, MAX_GSO_SEGMENTS, NetworkWatch, failure, open_at,
-    source_towards,
+};
+#[cfg(not(target_os = "linux"))]
+pub(crate) use self::source_address::source_towards;
+#[cfg(windows)]
+pub(crate) use self::windows::{
+    ADDRESS_IN_USE, ADDRESS_NOT_AVAILABLE, BAD_SOCKET, ControlSpace, INTERFACE_GONE, IoSocket,
+    LOOPBACK_TAKES_ITS_PREFIXES, MAX_GSO_BYTES, MAX_GSO_SEGMENTS, NetworkWatch, failure, open_at,
 };
 use crate::{driver::link_local, request::InterfaceIndex};
 
@@ -145,8 +156,9 @@ pub(crate) enum Failure {
     SendOption,
     /// The datagram is larger than the interface takes.
     TooLarge,
-    /// The local address is not one of this host any more. A socket that is bound
-    /// to it works again once it is back.
+    /// The local address may not be one of this host any more. A socket that is
+    /// bound to it works again once it is back. Windows also gives this for a
+    /// datagram from an address of another interface to a loopback one.
     #[cfg(not(target_os = "linux"))]
     AddressGone,
     /// It concerns this datagram, its peer or the moment.

@@ -49,6 +49,10 @@ pub(crate) struct InterfaceFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Update {
     Interface(InterfaceIndex, InterfaceFacts),
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Windows has everything read again")
+    )]
     InterfaceGone(InterfaceIndex),
     Address {
         interface: InterfaceIndex,
@@ -57,6 +61,10 @@ pub(crate) enum Update {
         /// system: an address taken away and put back has another time.
         created: Option<i64>,
     },
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Windows has everything read again")
+    )]
     AddressGone(InterfaceIndex, InterfaceAddress),
 }
 

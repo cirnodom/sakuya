@@ -642,7 +642,7 @@ fn addresses_of_this_system_are_opened_read_closed_and_opened_again() {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn an_address_that_the_loopback_interface_has_by_its_prefix_has_a_socket() {
     run(async {

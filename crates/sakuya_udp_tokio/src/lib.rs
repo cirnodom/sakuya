@@ -8,9 +8,9 @@
 //!
 //! A [`UdpBinding`] is one UDP socket, or, for the whole host, one on each
 //! interface, all on the same port, which it opens and closes as interfaces
-//! come and go; on macOS it has one for each address ([`UdpLinkDriver::bind`]).
-//! It takes new links as datagrams from
-//! new peers arrive ([`AcceptingLinkBinding`](sakuya_link::AcceptingLinkBinding))
+//! come and go; on macOS and Windows it has one for each address
+//! ([`UdpLinkDriver::bind`]). It takes new links as datagrams from new peers
+//! arrive ([`AcceptingLinkBinding`](sakuya_link::AcceptingLinkBinding))
 //! and sets up links to the peers it is asked to reach
 //! ([`ConnectingLinkBinding`](sakuya_link::ConnectingLinkBinding)); each
 //! [`UdpLink`] is one peer, from one local address, and all of them share
@@ -61,9 +61,9 @@
 //! accepted is copied into an allocation of its own size, so links that
 //! wait pin no buffer.
 //!
-//! Linux and macOS are supported: on other targets the crate is empty. A binding
-//! of an interface or of the whole host takes Linux 5.7, or `CAP_NET_RAW`
-//! ([`BindError::InterfaceNotPermitted`]).
+//! Linux, macOS and Windows are supported: on other targets the crate is empty. On
+//! Linux, a binding of an interface or of the whole host takes Linux 5.7, or
+//! `CAP_NET_RAW` ([`BindError::InterfaceNotPermitted`]).
 //!
 //! # macOS
 //!
@@ -94,48 +94,76 @@
 //!
 //! Disconnecting an interface was tested with virtual interfaces, not by pulling a
 //! cable.
+//!
+//! # Windows
+//!
+//! It takes Windows 10 version 2004 or Windows Server 2022, or later. What is
+//! different there:
+//!
+//! - A binding has a socket for each address it covers, and only what it sends is
+//!   kept to an interface ([`UdpLinkDriver::bind`]).
+//! - There is GSO where the system has it, and no GRO: each receive gives one
+//!   datagram.
+//! - From an address of one interface nothing can be sent to an address of another
+//!   interface of the same host, nor to a loopback one: the send reports
+//!   [`SendDatagramError::Refused`], and the link goes on. That concerns a binding
+//!   of one address or one interface, and links made
+//!   [beside](sakuya_link::Link::connect_beside) others. A binding of the whole host
+//!   sends to such a peer from the peer's own address.
+//! - The system does not report every change of an MTU. A smaller one is found when
+//!   it refuses a datagram as too large. A larger one is found only when something
+//!   else changes on the network, and the size limits of the links stay lower until
+//!   then.
+//! - A disabled interface loses its addresses, so a binding of one of them ends. A
+//!   binding of the interface does not. An interface that is disabled when the
+//!   driver is made is not found until it is enabled.
+//! - Taking one IP version from an interface disconnects it: the links of the other
+//!   version on it end too.
+//!
+//! Pulling a cable was not tested. It should end the links on the interface, and
+//! leave the bindings of its addresses.
 
 #![cfg_attr(
-    any(target_os = "linux", target_os = "macos"),
+    any(target_os = "linux", target_os = "macos", windows),
     feature(impl_trait_in_assoc_type)
 )]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod binding;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod demux;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod driver;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod egress;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod end;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod gso;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod link;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod network;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod receive_pool;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod request;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod shared;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod sockets;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod sys;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use binding::{BindingEndedError, ConnectError, UdpBinding, UdpBindingConfig};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use driver::{BindError, BoundInterface, ReadInterfacesError, UdpLinkDriver};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use link::{LinkEndedError, SendDatagramError, SocketFailedError, UdpLentPayload, UdpLink};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use request::{
     InterfaceIndex, InterfaceSelector, IpVersions, UdpBindingRequest, UdpBindingScope,
 };

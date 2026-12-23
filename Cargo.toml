@@ -111,6 +111,7 @@ sakuya_qlog_datagram = { path = "crates/sakuya_qlog_datagram" }
 sakuya_qlog_reset_stream_at = { path = "crates/sakuya_qlog_reset_stream_at" }
 sakuya_udp_tokio = { path = "crates/sakuya_udp_tokio" }
 sakuya_udp_macos = { path = "crates/sakuya_udp_macos" }
+sakuya_udp_windows = { path = "crates/sakuya_udp_windows" }
 sakuya_sync_std = { path = "crates/sakuya_sync_std" }
 sakuya_v1_test_compositions = { path = "crates/sakuya_v1_test_compositions" }
 sakuya_v1_test_client = { path = "crates/sakuya_v1_test_compositions/client" }

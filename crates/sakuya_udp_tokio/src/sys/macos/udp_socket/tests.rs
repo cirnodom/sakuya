@@ -3,7 +3,12 @@ use core::{
     task::Waker,
     time::Duration,
 };
-use std::{io::IoSlice, sync::Arc, thread};
+use std::{
+    io::IoSlice,
+    net::{Ipv4Addr, Ipv6Addr},
+    sync::Arc,
+    thread,
+};
 
 use nix::net::if_::if_nametoindex;
 use sakuya_link::EcnCodepoint;
@@ -219,21 +224,4 @@ fn each_datagram_has_its_own_mark_when_two_threads_send_through_one_socket() {
             }
         }
     });
-}
-
-#[test]
-fn the_source_towards_a_loopback_peer_is_its_address() {
-    for address in loopback() {
-        // The way does not go by the port, and there may be none.
-        for port in [0, 443] {
-            let peer = SocketAddr::new(address.ip(), port);
-            assert_eq!(source_towards(peer).unwrap().ip(), address.ip());
-        }
-    }
-    let scope = if_nametoindex("lo0").unwrap();
-    let peer = SocketAddrV6::new("fe80::1".parse().unwrap(), 443, 0, scope);
-    let SocketAddr::V6(source) = source_towards(peer.into()).unwrap() else {
-        panic!("the source has the family of the peer");
-    };
-    assert_eq!((source.ip(), source.scope_id()), (peer.ip(), scope));
 }

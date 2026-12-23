@@ -1,6 +1,6 @@
 //! UDP links between sockets on the loopback interfaces.
 
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 use core::{
     future::Future,
@@ -34,7 +34,8 @@ const LARGEST_V4: usize = if cfg!(target_os = "macos") {
 };
 
 /// The most bytes of an IPv6 datagram over the loopback interface. On Linux its
-/// MTU, less the headers, is below what the length field can say.
+/// MTU, less the headers, is below what the length field can say; on Windows it is
+/// larger than any datagram.
 const LARGEST_V6: usize = if cfg!(target_os = "macos") {
     9_216
 } else if cfg!(target_os = "linux") {
@@ -558,16 +559,20 @@ fn a_datagram_the_kernel_refuses_for_its_peer_leaves_gso_and_ecn_on() {
         ];
 
         // Linux refuses to send to port 0 with EINVAL, as it refuses GSO or
-        // ECN it cannot do. Other systems send there as to any other port.
+        // ECN it cannot do. macOS sends there as to any other port. So does
+        // Windows, at least what is neither marked nor segmented: whether the
+        // rest is refused does not matter here, only what follows from it.
         let nowhere = within(client.connect(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
             .await
             .unwrap();
         let refused = within(nowhere.send(&batch)).await;
-        assert_eq!(
-            matches!(refused, Err(SendDatagramError::Refused { .. })),
-            cfg!(target_os = "linux"),
-            "{refused:?}"
-        );
+        if !cfg!(windows) {
+            assert_eq!(
+                matches!(refused, Err(SendDatagramError::Refused { .. })),
+                cfg!(target_os = "linux"),
+                "{refused:?}"
+            );
+        }
         assert!(nowhere.may_mark_ecn());
 
         let to_server = within(client.connect(reach(&server))).await.unwrap();

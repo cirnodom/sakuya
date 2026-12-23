@@ -4,7 +4,7 @@
 use core::task::{Context, Poll};
 use std::{
     io::{self, IoSliceMut},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
+    net::{IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6},
     os::fd::{AsRawFd, OwnedFd},
     sync::Mutex,
 };
@@ -135,32 +135,6 @@ fn create(address: SocketAddr) -> io::Result<OwnedFd> {
     let socket = std::net::UdpSocket::from(fd);
     socket.set_nonblocking(true)?;
     Ok(socket.into())
-}
-
-/// The local address the system sends from to `peer`, by its routes; a link-local
-/// one with the number of its interface.
-///
-/// `connect` on a socket for datagrams only looks that up, and sends nothing.
-pub(crate) fn source_towards(mut peer: SocketAddr) -> io::Result<SocketAddr> {
-    let any: IpAddr = if peer.is_ipv4() {
-        Ipv4Addr::UNSPECIFIED.into()
-    } else {
-        Ipv6Addr::UNSPECIFIED.into()
-    };
-    // There is no connecting to port 0, but the way does not go by the port.
-    if peer.port() == 0 {
-        peer.set_port(1);
-    }
-    let socket = std::net::UdpSocket::bind((any, 0))?;
-    socket.connect(peer)?;
-    let mut source = socket.local_addr()?;
-    if let (SocketAddr::V6(source), SocketAddr::V6(peer)) = (&mut source, peer)
-        && source.ip().is_unicast_link_local()
-        && source.scope_id() == 0
-    {
-        source.set_scope_id(peer.scope_id());
-    }
-    Ok(source)
 }
 
 /// A socket on the runtime.

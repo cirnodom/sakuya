@@ -1461,7 +1461,9 @@ dependencies = [
  "rustix",
  "sakuya_link",
  "sakuya_udp_macos",
+ "sakuya_udp_windows",
  "snafu",
+ "socket2",
  "tokio",
 ]
 

@@ -318,9 +318,11 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 Err(error) => error,
             };
             let failure = sys::failure(&error);
-            // The system no longer has the address, and may not have told.
+            // The system may no longer have the address without having told. Nor
+            // does Windows tell of every change of an MTU: if this one is another
+            // now, the refusal does not count against the new one.
             #[cfg(not(target_os = "linux"))]
-            if failure == Failure::AddressGone {
+            if failure == Failure::AddressGone || cfg!(windows) && failure == Failure::TooLarge {
                 shared.network.read_again();
             }
             match after_failure(failure, segment.is_some(), ecn.is_some()) {
@@ -580,7 +582,8 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     /// what was in the way is gone before.
     ///
     /// Each call takes in what the runtime has seen the system report, so it
-    /// follows a change of the MTU without waiting for anything.
+    /// follows a change of the MTU without waiting for anything. Windows does not
+    /// report every such change ([there](crate#windows)).
     fn max_datagram_size(&self) -> Result<usize, LinkEndedError> {
         let Self { entry, shared } = self;
         shared.network.refresh();

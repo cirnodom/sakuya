@@ -33,7 +33,9 @@ impl fmt::Display for InterfaceIndex {
 /// name becomes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum InterfaceSelector {
-    /// The interface that has this name now.
+    /// The interface that has this name now. On Windows it is the name of the
+    /// connection, which people see and can change: the `Name` that
+    /// `Get-NetAdapter` shows, such as `Ethernet 2`.
     Name(String),
     /// The interface that has this number now.
     Index(InterfaceIndex),
@@ -92,8 +94,8 @@ pub enum UdpBindingScope {
     },
     /// The addresses of one interface, as they come and go. The binding ends
     /// when the interface is gone. It takes what arrives on that interface alone,
-    /// also on macOS, where the system would give it what arrives for these
-    /// addresses on others.
+    /// also where the system would give it what arrives for these addresses on
+    /// others, as macOS does.
     Interface {
         /// The interface.
         interface: InterfaceSelector,

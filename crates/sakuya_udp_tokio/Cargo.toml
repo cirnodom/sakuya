@@ -21,6 +21,10 @@ rustix.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 sakuya_udp_macos.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+sakuya_udp_windows.workspace = true
+socket2.workspace = true
+
 [dev-dependencies]
 nitori_bytes.workspace = true
 nitori_clock_tokio.workspace = true

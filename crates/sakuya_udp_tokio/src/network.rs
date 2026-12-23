@@ -34,6 +34,10 @@ mod interfaces;
 
 /// What the system has reported since it was last asked.
 pub(crate) enum Report {
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Windows has everything read again")
+    )]
     Updates(Vec<Update>),
     /// Some reports were lost, or say only that something changed: a new read of
     /// everything tells what the interfaces are now.

@@ -42,7 +42,7 @@ pub enum BindError {
     },
     /// The address is not on this host, or not on the interface asked for.
     /// An IPv6 address the system still checks for duplicates is not there
-    /// yet either.
+    /// yet either, nor on Windows an IPv4 one.
     #[snafu(display("{address} is not an address of this host or interface"))]
     AddressNotLocal {
         /// The address.
@@ -71,7 +71,8 @@ pub enum BindError {
         port: u16,
     },
     /// Another socket of the system has the port; for a binding of the whole
-    /// host, it may have it on one interface only.
+    /// host, it may have it on one interface only. On Windows, also a port that
+    /// the system keeps for itself.
     #[snafu(display("the port of {address} is in use"))]
     PortInUse {
         /// The address of the socket, unspecified for more than one.
@@ -273,13 +274,13 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     /// interface that comes later is opened by the first send that needs it,
     /// with the same limit on low ports.
     ///
-    /// # A socket for each address on macOS
+    /// # A socket for each address on macOS and Windows
     ///
-    /// macOS does not keep a socket to an interface as Linux does, so there a
+    /// These do not keep a socket to an interface as Linux does, so there a
     /// binding has a socket at each address it covers, all on one port. The
-    /// addresses that come and go get and lose theirs as interfaces do above, but
-    /// one that the system still checks for duplicates is tried again every
-    /// second.
+    /// addresses that come and go get and lose theirs as interfaces do above. One
+    /// that the system still checks for duplicates gets its socket once that is
+    /// done: Windows reports it, and otherwise it is tried again every second.
     ///
     /// A binding with a given port, of the whole host or of one interface, fails
     /// with [`PortInUse`](BindError::PortInUse) if any of its addresses has the

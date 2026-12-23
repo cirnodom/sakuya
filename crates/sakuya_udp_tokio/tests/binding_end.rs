@@ -1,7 +1,7 @@
 //! The end of a binding and the links beside a link, over the loopback
 //! interface.
 
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 use core::{
     future::Future,
