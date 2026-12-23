@@ -44,7 +44,7 @@ fn a_link_path_is_reported_once() {
     assert_eq!(link_paths.start_reporting(), ReportsDue::Unchanged);
     let first = send(&mut link_paths, 1);
     assert_eq!(due(&link_paths, 1), None);
-    assert_eq!(link_paths.delivered(first), ReportsDue::Unchanged);
+    link_paths.delivered(first);
     assert_eq!(link_paths.lost(first), ReportsDue::Unchanged);
     assert_eq!(link_paths.activated(&PATH, Some(&1)), ReportsDue::Unchanged);
     assert_eq!(due(&link_paths, 1), None);
@@ -53,15 +53,12 @@ fn a_link_path_is_reported_once() {
 #[test]
 fn a_lost_report_is_sent_again_on_its_link_path_only() {
     let mut link_paths = reporting();
-    let first = send(&mut link_paths, 1);
-    assert_eq!(
-        link_paths.started(PATH, 2, Some(addr(2)), false),
-        ReportsDue::Due,
-    );
+    let _ = link_paths.started(PATH, 2, Some(addr(2)), false);
     send(&mut link_paths, 2);
-    assert_eq!(link_paths.lost(first), ReportsDue::Due);
-    assert_eq!(link_paths.lost(first), ReportsDue::Unchanged);
-    assert_eq!(due(&link_paths, 1), Some((0, addr(1))));
+    let sent = send(&mut link_paths, 1);
+    assert_eq!(link_paths.lost(sent), ReportsDue::Due);
+    assert_eq!(link_paths.lost(sent), ReportsDue::Unchanged);
+    assert_eq!(due(&link_paths, 1), Some((2, addr(1))));
     assert_eq!(due(&link_paths, 2), None);
 }
 
@@ -70,7 +67,7 @@ fn a_late_acknowledgment_settles_a_report_that_is_due_again() {
     let mut link_paths = reporting();
     let first = send(&mut link_paths, 1);
     assert_eq!(link_paths.lost(first), ReportsDue::Due);
-    let _ = link_paths.delivered(first);
+    link_paths.delivered(first);
     assert_eq!(due(&link_paths, 1), None);
 }
 
@@ -82,7 +79,7 @@ fn a_candidate_repeats_its_report_with_each_challenge_until_it_arrives() {
     link_paths.challenge_due(&PATH, &2);
     assert_eq!(due(&link_paths, 2), Some((1, addr(2))));
     send(&mut link_paths, 2);
-    let _ = link_paths.delivered(second);
+    link_paths.delivered(second);
     link_paths.challenge_due(&PATH, &2);
     assert_eq!(due(&link_paths, 2), None);
 
@@ -93,64 +90,53 @@ fn a_candidate_repeats_its_report_with_each_challenge_until_it_arrives() {
 }
 
 #[test]
-fn a_candidate_that_becomes_active_repeats_a_report_not_known_to_arrive() {
+fn the_active_link_path_has_a_newer_report_than_a_candidate() {
+    let mut link_paths = reporting();
+    let first = send(&mut link_paths, 1);
+    link_paths.delivered(first);
+    assert_eq!(
+        link_paths.started(PATH, 2, Some(addr(2)), false),
+        ReportsDue::Due,
+    );
+    assert_eq!(due(&link_paths, 2), Some((1, addr(2))));
+    assert_eq!(due(&link_paths, 1), Some((2, addr(1))));
+
+    // It is not reported again for what becomes of the candidate.
+    send(&mut link_paths, 1);
+    let second = send(&mut link_paths, 2);
+    link_paths.delivered(second);
+    link_paths.ended(&PATH, &2);
+    assert_eq!(due(&link_paths, 1), None);
+}
+
+#[test]
+fn a_candidate_that_becomes_active_gets_the_newest_report() {
     let mut link_paths = reporting();
     send(&mut link_paths, 1);
     let _ = link_paths.started(PATH, 2, Some(addr(2)), false);
-    send(&mut link_paths, 2);
-    assert_eq!(link_paths.activated(&PATH, Some(&2)), ReportsDue::Due);
-    assert_eq!(due(&link_paths, 2), Some((1, addr(2))));
-
     let second = send(&mut link_paths, 2);
-    let _ = link_paths.delivered(second);
-    // The link path it left is reported no more, though its report is lost.
-    let _ = link_paths.lost(VarInt::from_u32(0));
-    assert_eq!(due(&link_paths, 1), None);
-}
-
-#[test]
-fn a_candidate_that_fails_has_the_active_link_path_reported_again() {
-    let mut link_paths = reporting();
-    let first = send(&mut link_paths, 1);
-    let _ = link_paths.delivered(first);
-    let _ = link_paths.started(PATH, 2, Some(addr(2)), false);
-    // The candidate may still succeed.
-    assert_eq!(due(&link_paths, 1), None);
-    assert_eq!(link_paths.ended(&PATH, &2), ReportsDue::Due);
-    assert_eq!(due(&link_paths, 1), Some((2, addr(1))));
-}
-
-#[test]
-fn a_candidate_whose_report_arrives_has_the_active_link_path_reported_again() {
-    let mut link_paths = reporting();
-    let first = send(&mut link_paths, 1);
-    let _ = link_paths.started(PATH, 2, Some(addr(2)), false);
-    let second = send(&mut link_paths, 2);
-    // The peer believes the newest of what arrived.
-    assert_eq!(link_paths.delivered(first), ReportsDue::Unchanged);
-    assert_eq!(due(&link_paths, 1), None);
-    assert_eq!(link_paths.delivered(second), ReportsDue::Due);
-    assert_eq!(due(&link_paths, 1), Some((2, addr(1))));
-    assert_eq!(link_paths.delivered(second), ReportsDue::Unchanged);
-
-    // The candidate may become the active one after all.
+    let third = send(&mut link_paths, 1);
+    link_paths.delivered(second);
     assert_eq!(link_paths.activated(&PATH, Some(&2)), ReportsDue::Due);
-    assert_eq!(due(&link_paths, 1), None);
     assert_eq!(due(&link_paths, 2), Some((3, addr(2))));
+
+    // The link path it left is reported no more, though its report is lost.
+    assert_eq!(link_paths.lost(third), ReportsDue::Unchanged);
+    assert_eq!(due(&link_paths, 1), None);
 }
 
 #[test]
 fn going_back_to_a_link_path_reports_it_again() {
     let mut link_paths = reporting();
     let first = send(&mut link_paths, 1);
-    let _ = link_paths.delivered(first);
+    link_paths.delivered(first);
     let _ = link_paths.started(PATH, 2, Some(addr(2)), false);
     let _ = link_paths.activated(&PATH, Some(&2));
     // The link path left may end first, or the other one become active.
     let _ = link_paths.activated(&PATH, None);
-    assert_eq!(link_paths.ended(&PATH, &2), ReportsDue::Unchanged);
+    link_paths.ended(&PATH, &2);
     assert_eq!(link_paths.activated(&PATH, Some(&1)), ReportsDue::Due);
-    assert_eq!(due(&link_paths, 1), Some((2, addr(1))));
+    assert_eq!(due(&link_paths, 1), Some((4, addr(1))));
 }
 
 #[test]
@@ -159,9 +145,9 @@ fn logical_paths_do_not_renew_each_others_reports() {
     send(&mut link_paths, 1);
     let _ = link_paths.started(1, 1, Some(addr(1)), true);
     let _ = link_paths.started(1, 2, Some(addr(2)), false);
-    assert_eq!(link_paths.ended(&1, &2), ReportsDue::Due);
     assert_eq!(due(&link_paths, 1), None);
-    let _ = link_paths.ended(&1, &1);
+    link_paths.ended(&1, &2);
+    link_paths.ended(&1, &1);
     assert_eq!(link_paths.paths.len(), 1);
     assert_eq!(
         link_paths.link_where(|path, link| (*path, *link) == (PATH, 1)),
@@ -181,7 +167,7 @@ fn a_peer_without_an_address_is_not_reported() {
         link_paths.started(PATH, 2, Some(addr(2)), false),
         ReportsDue::Due,
     );
-    assert_eq!(link_paths.ended(&PATH, &2), ReportsDue::Unchanged);
+    link_paths.ended(&PATH, &2);
 }
 
 #[test]

@@ -1,5 +1,12 @@
 //! What is reported on each link path: the peer's address, once, in the
 //! order of the sequence numbers.
+//!
+//! A new candidate has a PATH_CHALLENGE to send, and its report goes with it.
+//!
+//! The active link path always has the newest report of its logical path. The
+//! peer may receive a candidate's report on the link of the active one, as
+//! when somebody sent a datagram on from another address, and it believes the
+//! newer of the two; nobody can tell for sure whether a candidate's arrived.
 
 use alloc::vec::Vec;
 use core::net::SocketAddr;
@@ -176,24 +183,22 @@ impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
             ReportsDue::Unchanged
         };
         path.link_paths.push(link_path);
-        due
+        if !self.reporting {
+            return ReportsDue::Unchanged;
+        }
+        due.or(path.keep_active_newest(&mut self.next_sequence))
     }
 
     /// The link path of `path` over `link` ended.
-    pub(crate) fn ended(&mut self, path: &K, link: &L) -> ReportsDue {
+    pub(crate) fn ended(&mut self, path: &K, link: &L) {
         let Some(index) = self.paths.iter().position(|known| known.path == *path) else {
-            return ReportsDue::Unchanged;
+            return;
         };
         let path = &mut self.paths[index];
         path.link_paths.retain(|link_path| link_path.link != *link);
         if path.link_paths.is_empty() {
             self.paths.swap_remove(index);
-            return ReportsDue::Unchanged;
         }
-        if !self.reporting {
-            return ReportsDue::Unchanged;
-        }
-        path.keep_active_newest(&mut self.next_sequence)
     }
 
     /// The logical path `path` now sends over `active`, or over no link.
@@ -258,10 +263,13 @@ impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
             .frame()
     }
 
+    /// The report `sequence_number`, unless its link path ended, was left or
+    /// has a newer one.
     fn report_mut(&mut self, sequence_number: VarInt) -> Option<&mut Report> {
         self.paths
             .iter_mut()
             .flat_map(|path| &mut path.link_paths)
+            .filter(|link_path| link_path.role != Role::Left)
             .filter_map(|link_path| link_path.report.as_mut())
             .find(|report| report.sequence_number == sequence_number)
     }
@@ -273,30 +281,15 @@ impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
         }
     }
 
-    /// The peer acknowledged the report `sequence_number`. If a candidate
-    /// sent it, the peer now believes the candidate's address, and the
-    /// logical path may never send there: a candidate that is validated can
-    /// stay one.
-    pub(crate) fn delivered(&mut self, sequence_number: VarInt) -> ReportsDue {
-        for path in &mut self.paths {
-            for link_path in &mut path.link_paths {
-                if let Some(report) = &mut link_path.report
-                    && report.sequence_number == sequence_number
-                {
-                    report.delivery = Delivery::Delivered;
-                    return if link_path.role == Role::Candidate {
-                        path.keep_active_newest(&mut self.next_sequence)
-                    } else {
-                        ReportsDue::Unchanged
-                    };
-                }
-            }
+    /// The peer acknowledged the report `sequence_number`.
+    pub(crate) fn delivered(&mut self, sequence_number: VarInt) {
+        if let Some(report) = self.report_mut(sequence_number) {
+            report.delivery = Delivery::Delivered;
         }
-        ReportsDue::Unchanged
     }
 
-    /// The report `sequence_number` was lost. One whose link path ended or
-    /// has a newer report is not sent again.
+    /// The report `sequence_number` was lost. One whose link path ended, was
+    /// left or has a newer report is not sent again.
     pub(crate) fn lost(&mut self, sequence_number: VarInt) -> ReportsDue {
         match self.report_mut(sequence_number) {
             Some(report) if report.delivery == Delivery::Sent => {
@@ -310,9 +303,7 @@ impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
 
 impl<K, L> LogicalPathReports<K, L> {
     /// Report the address of the active link path again if another link path
-    /// got a newer report. The peer may have received both on one link, as
-    /// when a datagram from a forged address opened a candidate, and it
-    /// believes the newer one.
+    /// got a newer report.
     fn keep_active_newest(&mut self, next_sequence: &mut u64) -> ReportsDue {
         let newest = self.newest;
         let Some(active) = self

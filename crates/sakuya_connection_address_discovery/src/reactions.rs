@@ -178,13 +178,10 @@ where
         OwnKey<LinkIdOf<T>>,
         Ref<PathEntryKey<P>>,
         Mut<AddressDiscoveryStateOf<T, P>>,
-        At<DatagramAcceptance, Defer<ReportsPending>>,
     ];
 
-    fn run<I: Pos>(list_pat![link, path, state, pending]: View<'_, Self::Needs, I>, (): ()) {
-        if state.link_paths.ended(&path.0, &link) == ReportsDue::Due {
-            pending.defer();
-        }
+    fn run<I: Pos>(list_pat![link, path, state]: View<'_, Self::Needs, I>, (): ()) {
+        state.link_paths.ended(&path.0, &link);
     }
 }
 

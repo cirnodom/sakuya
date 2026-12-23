@@ -52,9 +52,7 @@ where
         match feedback {
             SummaryFeedback::Delivered(summary) => {
                 let summary: ObservedAddressSummary = summary.extract();
-                if state.link_paths.delivered(summary.sequence_number()) == ReportsDue::Due {
-                    pending.defer();
-                }
+                state.link_paths.delivered(summary.sequence_number());
             }
             SummaryFeedback::Lost(Sum1::V0(summary)) => {
                 if state.link_paths.lost(summary.sequence_number()) == ReportsDue::Due {

@@ -37,7 +37,11 @@ use sakuya_wire::parts::{List, uninject};
 use sakuya_wire_address_discovery::{
     AddressDiscovery, ObservedAddressFrame, codec::write_observed_address_frame,
 };
-use sakuya_wire_v1::{frame::set::Frames, role::Role, transport_error::TransportErrorCode};
+use sakuya_wire_v1::{
+    frame::{FrameRun, set::Frames},
+    role::Role,
+    transport_error::TransportErrorCode,
+};
 
 use pair::{CLIENT_AT, Pair, SERVER_AT, at};
 
@@ -123,9 +127,11 @@ macro_rules! write_on_a_stream {
     }};
 }
 
+/// The frames of the packets that the sides exchange.
+type Frames1Rtt = List![sakuya_wire_v1::Part, sakuya_wire_address_discovery::Part];
+
 /// The addresses that the packet with `payload` reports.
 fn reported(payload: &[u8]) -> Vec<SocketAddr> {
-    type Frames1Rtt = List![sakuya_wire_v1::Part, sakuya_wire_address_discovery::Part];
     Frames::new(payload, PhantomData::<Frames1Rtt>)
         .map(|run| run.expect("a frame that was sent is read"))
         .filter_map(|run| {
@@ -133,6 +139,16 @@ fn reported(payload: &[u8]) -> Vec<SocketAddr> {
             frame.map(|frame| frame.address())
         })
         .collect()
+}
+
+/// Whether the packet with `payload` has a PATH_CHALLENGE frame.
+fn challenges(payload: &[u8]) -> bool {
+    Frames::new(payload, PhantomData::<Frames1Rtt>)
+        .map(|run| run.expect("a frame that was sent is read"))
+        .any(|run| {
+            let frame: Option<FrameRun<&[u8]>> = uninject(run).ok();
+            matches!(frame, Some(FrameRun::PathChallenge(_)))
+        })
 }
 
 /// What the server sends from now on, by link.
@@ -162,13 +178,21 @@ impl ServerSends {
         }
     }
 
-    /// The link of each packet, and the addresses it reports.
-    fn reports(&self) -> Vec<(TestLinkId, Vec<SocketAddr>)> {
+    /// The link and the payload of each packet.
+    fn packets(&self) -> Vec<(TestLinkId, Vec<u8>)> {
         let packets = common::events::sent_details(Role::Server).split_off(self.packets_before);
         let links = self.links.borrow();
         assert_eq!(packets.len(), links.len(), "one packet in each datagram");
-        let payloads = packets.iter().map(|(_, _, _, payload)| reported(payload));
+        let payloads = packets.iter().map(|(_, _, _, payload)| payload.to_vec());
         links.iter().cloned().zip(payloads).collect()
+    }
+
+    /// The link of each packet, and the addresses it reports.
+    fn reports(&self) -> Vec<(TestLinkId, Vec<SocketAddr>)> {
+        self.packets()
+            .into_iter()
+            .map(|(link, payload)| (link, reported(&payload)))
+            .collect()
     }
 }
 
@@ -431,7 +455,8 @@ fn a_candidates_report_goes_again_with_the_next_challenge() {
 /// Somebody sends one datagram of the client's on from another address, and
 /// what the server sends there on to the client. The address is validated,
 /// but the server does not move to it, and the client does not go on
-/// believing that it is there.
+/// believing that it is there. A report never goes to that address without
+/// a PATH_CHALLENGE.
 #[test]
 fn a_candidate_that_stays_one_does_not_keep_the_client_from_its_address() {
     for (timing, is_late) in [
@@ -473,10 +498,55 @@ fn a_candidate_that_stays_one_does_not_keep_the_client_from_its_address() {
             reports.contains(&(forged.clone(), vec![at(FORGED_AT)])),
             "{context}: {reports:?}"
         );
+        for (link, payload) in sends.packets() {
+            assert!(
+                link != forged || reported(&payload).is_empty() || challenges(&payload),
+                "{context}: {payload:02x?}"
+            );
+        }
         let (last, _) = reports.last().expect("the server acknowledged the data");
         assert_eq!(last.peer, common::address(at(CLIENT_AT)), "{context}");
         assert_eq!(read(&mut watch), [at(CLIENT_AT)], "{context}");
     }
+}
+
+/// A PATH_CHALLENGE from another address is answered there, with the report
+/// in the same datagram. The address in use is reported again after it, though
+/// nothing tells the server whether the first report arrived.
+#[test]
+fn a_challenge_from_elsewhere_is_answered_with_the_report() {
+    let mut pair = client_learns();
+    pair.run_for(ms(300));
+
+    // The client did not send the challenge, so it must not see it
+    // acknowledged.
+    let sends = ServerSends::watch(&mut pair, |_, _| true);
+    let elsewhere = link_to(at(CLIENT_MOVED_TO));
+    let challenge = [&[0x1a][..], &[7; 8], &[0; 20]].concat();
+    let packet = pair
+        .server_root
+        .borrow_mut()
+        .operate(&KeyAddress::here(), |view| {
+            let keys = ViewField::<OneRttKeys<AwsLcBackend, std::time::Duration>>::field(&view);
+            protected_one_rtt::seal(keys, &SERVER_CID, 100, &challenge)
+        })
+        .unwrap()
+        .unwrap();
+    pair.server_routing.deliver(packet, &elsewhere);
+    pair.exchange();
+
+    let mut reports = sends.reports();
+    let index = reports
+        .iter()
+        .position(|(link, _)| *link == elsewhere)
+        .expect("the challenge is answered");
+    assert_eq!(reports.remove(index).1, [at(CLIENT_MOVED_TO)]);
+    assert!(reports.iter().all(|(link, _)| *link != elsewhere));
+    let last = reports
+        .into_iter()
+        .flat_map(|(_, addresses)| addresses)
+        .last();
+    assert_eq!(last, Some(at(CLIENT_AT)));
 }
 
 /// The report on a link goes with the link, and the client, which did not
