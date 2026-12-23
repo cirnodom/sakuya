@@ -1,6 +1,6 @@
 //! The handle of an established layer ([`EstablishedLayerHandle`]) and
 //! what it can do with the streams of its layer ([`OpenStreams`],
-//! [`AcceptStreams`]).
+//! [`AcceptStreams`]) and with the connection ([`CloseLayerConnection`]).
 //!
 //! A handle is tied to one established layer: it ends with that layer, and
 //! so do the streams opened or accepted through it. It keeps what it reads
@@ -17,17 +17,20 @@ use core::{fmt, future::Future};
 
 use bytes::Bytes;
 use kasen_handshake::{extension::alpn::ProtocolName, role, server::targets::SelectedTarget};
+use nitori_driver::need::Cap;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd, LayerEndedError};
 use snafu::Snafu;
 
 use super::{
-    connection::{LayerId, LayerSelectionOf},
+    atomic_caps::RecordCloseCap,
+    connection::{ConnectionAccess, LayerId, LayerSelectionOf},
+    entry::{ConnectionLoan, lend_connection_of},
     stream::{StreamWrite, StreamWriter},
 };
 use crate::{
     connection_driver::ConnectionComposition,
     shared::SharedConnection,
-    v1::{V1Choices, common_choices::CommonSide},
+    v1::{ApplicationErrorOf, V1Choices, common_choices::CommonSide},
 };
 
 /// The handle of an established layer in the application's hands
@@ -201,6 +204,50 @@ impl<T> LayerSelection for SelectedTarget<T> {
 
     fn application_protocol(&self) -> Option<&ProtocolName<Bytes>> {
         self.application_protocol.as_ref()
+    }
+}
+
+// ---- closing the connection ----
+
+/// Closing the connection for one of its established layers
+/// (`CloseLayerConnection`).
+///
+/// A connection can go on without a layer: a client whose 0-RTT the server
+/// rejected gets a new layer. A protocol that runs on a layer closes the
+/// connection through that layer's handle, so that one still busy with the
+/// layer that ended does not close the connection for the protocol that runs
+/// on the new one. [`CloseConnection`](super::capabilities::CloseConnection)
+/// closes it whatever layer it has.
+pub trait CloseLayerConnection {
+    /// What the application gives as the reason to close.
+    type ApplicationError;
+
+    /// Asks to close the whole connection with `error`, as
+    /// [`CloseConnection::close`](super::capabilities::CloseConnection::close)
+    /// does, unless the layer ended: then nothing happens. The layer is looked
+    /// at and the close asked for in one borrow of the connection.
+    fn close_connection(&self, error: Self::ApplicationError);
+}
+
+type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+
+impl<S> CloseLayerConnection for EstablishedLayerHandle<S>
+where
+    S: SharedConnection<Composition: ConnectionAccess>,
+{
+    type ApplicationError = ApplicationErrorOf<ChoicesOf<S>>;
+
+    fn close_connection(&self, error: ApplicationErrorOf<ChoicesOf<S>>) {
+        let SharedEstablishedLayer { connection, id } = &self.layer;
+        lend_connection_of::<S, Cap<RecordCloseCap<ChoicesOf<S>, ProtocolOf<S>>>, (), _>(
+            connection,
+            |loan| match loan {
+                ConnectionLoan::Live(mut closer) => closer.close_from_layer(*id, error),
+                // an ended connection has nothing to close
+                ConnectionLoan::Ended(_) => {}
+            },
+        );
     }
 }
 

@@ -49,7 +49,9 @@ pub trait ConnectionCloseCause {
 }
 
 /// Ask for a connection to close, and wait for the reason it closed for
-/// (`CloseConnection`).
+/// (`CloseConnection`). A protocol that runs on one layer of the connection
+/// closes it with
+/// [`CloseLayerConnection`](super::established_layer::CloseLayerConnection).
 pub trait CloseConnection: ConnectionCloseCause {
     /// What the application gives as the reason to close.
     type ApplicationError;

@@ -10,6 +10,6 @@ pub use crate::v1::application_handles::{
     capabilities::{
         AwaitHandshake, AwaitLayerEnd, CloseConnection, ConnectionCloseCause, TakeEstablishedLayers,
     },
-    established_layer::{AcceptStreams, OpenStreams},
+    established_layer::{AcceptStreams, CloseLayerConnection, OpenStreams},
     stream::{AbortReading, ResetStream, StopStream, StreamIdAccess, StreamWrite},
 };

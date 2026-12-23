@@ -28,7 +28,9 @@ use nitori_driver::{
 };
 use sakuya_stream_v1::waker_registration::WakerRegistration;
 
-use super::connection::{CloseRequestNeeds, ConnectionHandleStateOf, driver::note_close_reason};
+use super::connection::{
+    CloseRequestNeeds, ConnectionHandleStateOf, LayerId, driver::note_close_reason,
+};
 use crate::{
     SAKUYA_AUTH,
     component_event::Happened,
@@ -75,6 +77,14 @@ impl<T: Choices, P: ConnectionErrorsOf> RecordClose<'_, T, P> {
     /// handle state, and schedules closing at `StartOrClose` priority.
     pub fn close(&mut self, error: ApplicationErrorOf<T>) {
         self.record_first(application_reason::<T, P>(error));
+    }
+
+    /// [`close`](Self::close) while `layer` is the layer the connection has
+    /// now; nothing once it ended, also when another took its place.
+    pub(super) fn close_from_layer(&mut self, layer: LayerId, error: ApplicationErrorOf<T>) {
+        if self.state.is_current(layer) {
+            self.close(error);
+        }
     }
 
     pub(crate) fn closing(&self) -> bool {

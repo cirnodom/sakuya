@@ -32,6 +32,8 @@ mod driver_link_ceiling;
 mod driver_panic;
 #[path = "handshake/layer_call.rs"]
 mod layer_call;
+#[path = "handshake/layer_close.rs"]
+mod layer_close;
 #[path = "handshake/loopback.rs"]
 mod loopback;
 #[path = "handshake/negotiation.rs"]
