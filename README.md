@@ -108,7 +108,7 @@ It checks formatting, the sources of the Git dependencies, the package list of t
 There are two groups for Clippy. Both check the whole workspace with all features, and they differ in what else they check:
 
 - `lint`, which runs by default, checks the whole workspace with default features and then the library and programs of each package alone. Packages that do not use `sakuya_connection`, even in their tests, also have their tests, examples and benches checked alone. In the other packages it misses a Cargo feature that a test, example or bench needs and its package does not ask for, if another package in the workspace asks for it.
-- `lint-per-package` checks all targets of each package alone, so it finds such a feature. It takes longer. It misses a feature that a library needs and only the dev-dependencies of its package ask for, which `lint` finds.
+- `lint-per-package` checks the library and programs of each package alone and then all its targets, so it finds such a feature. It takes longer.
 
 CI runs `lint-per-package`, `tests` and `tests-all-features` in separate jobs. To see before a push what CI would find, run `scripts/check.sh lint-per-package`.
 

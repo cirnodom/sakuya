@@ -20,9 +20,9 @@
 #     tests, examples and benches of a package that uses sakuya_connection only
 #     with the whole workspace. It misses a feature that such a target needs
 #     and its package does not ask for, if another package does.
-#   lint-per-package checks all targets of each package alone and finds that.
-#     It misses a feature that a library needs and only the dev-dependencies
-#     of its package ask for, and checks sakuya_connection about twice as often.
+#   lint-per-package checks the libraries and programs of each package alone
+#     and then all its targets, and finds that. It checks sakuya_connection
+#     about twice as often.
 #
 # Every item prints "== <name>", runs, and prints "ok" or "FAILED (exit N)".
 # A failed item does not stop the others; the failed items are listed at the
@@ -37,7 +37,8 @@
 #   5. clippy workspace         cargo clippy --locked --workspace --all-targets -- -D warnings
 #   6. clippy libraries         cargo clippy --locked -p <package> -- -D warnings, each workspace package, and
 #      and programs             again with --all-targets if neither it nor its tests use sakuya_connection
-#   7. clippy per package       cargo clippy --locked -p <package> --all-targets -- -D warnings, each workspace package
+#   7. clippy per package       cargo clippy --locked -p <package> -- -D warnings, each workspace package, and
+#                               again with --all-targets
 #   8. clippy, all features     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 #   9. no_std build             cargo build --locked -p sakuya_var_int --target x86_64-unknown-none
 #  10. no_std clippy            cargo clippy --locked -p sakuya_var_int --target x86_64-unknown-none --no-default-features -- -D warnings
@@ -138,10 +139,13 @@ sys.exit(not all(metadata.get(key) and Path(metadata[key]).resolve() == target
 '
 )
 
+# With --all-targets the dev-dependencies turn on features for the library too,
+# so the library is also checked without them.
 clippy_packages() {
   local package status=0
   for package in "$@"; do
     echo "-- clippy $package"
+    cargo clippy --locked -p "$package" -- -D warnings || status=1
     cargo clippy --locked -p "$package" --all-targets -- -D warnings || status=1
   done
   return "$status"

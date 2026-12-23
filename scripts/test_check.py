@@ -53,8 +53,9 @@ def fake_cargo():
         return
 
     name = ALL if "--workspace" in args else args[args.index("-p") + 1]
+    targets = "--all-targets" in args
     with open("calls", "a") as log:
-        print(json.dumps([name, jobs, threads, str(target)]), file=log)
+        print(json.dumps([name, targets, jobs, threads, str(target)]), file=log)
     if env["CASE"] == "lint":
         with open("scopes", "a") as log:
             print(*args[2:-3], file=log)
@@ -62,7 +63,7 @@ def fake_cargo():
     if env["CASE"] == "groups":
         return
     scope = ["--workspace", "--all-targets", "--all-features"] if name == ALL else [
-        "-p", name, "--all-targets"
+        "-p", name, *["--all-targets"] * targets
     ]
     assert args == ["clippy", "--locked", *scope, "--", "-D", "warnings"]
     print(f"diagnostic for {name}", file=sys.stderr)
@@ -90,7 +91,7 @@ def fake_cargo():
                 if time.monotonic() >= deadline:
                     sys.exit(f"{name} timed out waiting for {peer}")
                 time.sleep(0.01)
-    if name in env["FAIL"].split():
+    if {name, " ".join(scope)} & set(env["FAIL"].split(",")):
         sys.exit(101)
 
 
@@ -128,7 +129,7 @@ class CheckScript(unittest.TestCase):
             if case in ("hot", "alias"):
                 (target / ".keep").write_text("original")
             env = dict(PATH=f"{scripts}:{os.environ['PATH']}", REAL_CP=shutil.which("cp"),
-                       CASE=case, MEMBERS=" ".join(reversed(names)), FAIL=" ".join(fail),
+                       CASE=case, MEMBERS=" ".join(reversed(names)), FAIL=",".join(fail),
                        CARGO_INCREMENTAL="1" if case == "incremental" else "0",
                        TOTAL=jobs, CARGO_BUILD_JOBS=jobs, RUST_TEST_THREADS="7",
                        PRIMARY=str(target), CREATE_AT=create_at, TMPDIR=tmp)
@@ -163,30 +164,31 @@ class CheckScript(unittest.TestCase):
                 names.remove(FIRST)
                 names.insert(0, FIRST)
             order = [c[0] for c in calls]
-            self.assertEqual([n for n in order if n != ALL], names, out)
+            self.assertEqual([c[:2] for c in calls if c[0] != ALL],
+                             [[n, targets] for n in names for targets in (False, True)], out)
             self.assertEqual(order.count(ALL), 1, out)
             self.assertEqual(order[0], names[0], out)
             if case != "parallel":
                 self.assertEqual(order[-1], ALL, out)
-            for name, count, threads, directory in calls:
-                self.assertEqual(out.count(f"diagnostic for {name}"), 1, out)
+            for name, _, count, threads, directory in calls:
+                self.assertEqual(out.count(f"diagnostic for {name}"), order.count(name), out)
                 expected = (jobs, "7")
                 if case == "parallel" and name != FIRST:
                     half = int(jobs) // 2
                     expected = (str(half if name == ALL else int(jobs) - half),) * 2
                 self.assertEqual((count, threads), expected, out)
             if case == "parallel":
-                paths = {n: Path(d) for n, _, _, d in calls}
+                paths = {n: Path(d) for n, _, _, _, d in calls}
                 self.assertNotEqual(paths[ALL], paths[PACKAGES[0]])
                 self.assertEqual(paths[PACKAGES[0]], paths[PACKAGES[-1]])
                 self.assertEqual({p for p in paths.values() if p.exists()}, {target})
             labels = ["clippy per package", "clippy workspace, all features"]
             for label in labels:
                 self.assertEqual(out.splitlines().count("== " + label), 1, out)
-            self.assertLess(out.index("diagnostic for " + names[-1]), out.index("== " + labels[1]))
+            self.assertLess(out.rindex("diagnostic for " + names[-1]), out.index("== " + labels[1]))
             self.assertLess(out.index("== " + labels[1]), out.index("diagnostic for " + ALL))
             if fail:
-                failed = [labels[0]] if set(fail) & set(names) else []
+                failed = [labels[0]] if set(fail) - {ALL} else []
                 if ALL in fail:
                     failed.append(labels[1])
                 self.assertEqual(out.split("Failed items:\n")[-1].splitlines(),
@@ -291,6 +293,9 @@ class CheckScript(unittest.TestCase):
                 self.check("parallel", create_at=stage)
         self.check("parallel", "6", (ALL,))
         self.check("parallel", "8", (PACKAGES[0], ALL))
+        for scope in (f"-p {PACKAGES[0]}", f"-p {PACKAGES[0]} --all-targets"):
+            with self.subTest(fail=scope):
+                self.check("parallel", fail=(scope,))
 
     def test_fallback(self):
         self.check("seed failure", fail=(FIRST,))
