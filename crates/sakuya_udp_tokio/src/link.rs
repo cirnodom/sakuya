@@ -228,6 +228,10 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
         let socket = match shared.sender(&entry) {
             Ok(socket) => socket,
             Err(source) => {
+                #[cfg(not(target_os = "linux"))]
+                if sys::failure(&source) == Failure::AddressGone {
+                    shared.network.read_again();
+                }
                 return Err(match shared.link_end(&entry) {
                     Some(end) => end.into(),
                     None => SendDatagramError::Refused { source },
@@ -276,9 +280,12 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 payloads: &slices,
                 peer,
                 ecn,
+                #[cfg(target_os = "linux")]
                 local_ip: entry.id.local.ip(),
+                #[cfg(target_os = "linux")]
                 interface: entry.attachment.interface,
                 segment,
+                #[cfg(target_os = "linux")]
                 ipv6_socket: socket.local.is_ipv6(),
             };
             let generation = shared.network.generation();
@@ -310,7 +317,13 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 }
                 Err(error) => error,
             };
-            match after_failure(sys::failure(&error), segment.is_some(), ecn.is_some()) {
+            let failure = sys::failure(&error);
+            // The system no longer has the address, and may not have told.
+            #[cfg(not(target_os = "linux"))]
+            if failure == Failure::AddressGone {
+                shared.network.read_again();
+            }
+            match after_failure(failure, segment.is_some(), ecn.is_some()) {
                 AfterFailure::TryAgain => {}
                 AfterFailure::TryWithout(left_out) => without = left_out,
                 AfterFailure::EndBinding => shared.fail(&error),
@@ -395,20 +408,21 @@ enum AfterFailure {
 fn after_failure(failure: Failure, segmented: bool, marked: bool) -> AfterFailure {
     match failure {
         Failure::Interrupted => AfterFailure::TryAgain,
-        // A kernel or driver that cannot segment refuses GSO with either: try
-        // once without it.
-        Failure::Segmentation | Failure::SendOption if segmented => {
-            AfterFailure::TryWithout(Without::Gso)
-        }
+        // A kernel or driver that cannot segment refuses GSO with this or the
+        // next: try once without it.
+        #[cfg(target_os = "linux")]
+        Failure::Segmentation if segmented => AfterFailure::TryWithout(Without::Gso),
+        Failure::SendOption if segmented => AfterFailure::TryWithout(Without::Gso),
         // One that refuses the ECN control message: try once unmarked, and
         // without GSO, which was ruled out or not used.
         Failure::SendOption if marked => AfterFailure::TryWithout(Without::Ecn),
         Failure::Fatal => AfterFailure::EndBinding,
-        Failure::Segmentation | Failure::SendOption | Failure::TooLarge | Failure::Passing => {
-            AfterFailure::GiveUp {
-                too_large: failure == Failure::TooLarge,
-            }
-        }
+        Failure::TooLarge => AfterFailure::GiveUp { too_large: true },
+        #[cfg(target_os = "linux")]
+        Failure::Segmentation => AfterFailure::GiveUp { too_large: false },
+        #[cfg(not(target_os = "linux"))]
+        Failure::AddressGone => AfterFailure::GiveUp { too_large: false },
+        Failure::SendOption | Failure::Passing => AfterFailure::GiveUp { too_large: false },
     }
 }
 

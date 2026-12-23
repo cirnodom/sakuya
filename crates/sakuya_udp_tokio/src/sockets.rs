@@ -1,14 +1,16 @@
 //! The sockets of a binding, and which of them have something to read. Which
-//! sockets a binding has is in [`per_interface`], and in `per_address` for
-//! systems that do not keep a socket to an interface.
+//! sockets a binding has is in `per_interface` for Linux, and in `per_address`
+//! for systems that do not keep a socket to an interface.
 
 #[cfg(any(test, not(target_os = "linux")))]
 mod per_address;
+#[cfg(target_os = "linux")]
 mod per_interface;
 
+#[cfg(any(test, target_os = "linux"))]
+use core::net::SocketAddr;
 use core::{
     future::poll_fn,
-    net::SocketAddr,
     sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll, Waker},
     time::Duration,
@@ -22,6 +24,9 @@ use std::{
 
 use futures_util::task::AtomicWaker;
 
+#[cfg(not(target_os = "linux"))]
+pub(crate) use self::per_address::{Places, Sockets};
+#[cfg(target_os = "linux")]
 pub(crate) use self::per_interface::{Places, Sockets};
 use crate::{
     shared::lock,
@@ -42,7 +47,9 @@ const REOPEN_AFTER: Duration = Duration::from_secs(5);
 /// A socket of a binding.
 pub(crate) struct Socket {
     pub(crate) io: IoSocket,
-    /// The address it is bound to.
+    /// The address it is bound to. Where each address has a socket, the table of
+    /// them has it too.
+    #[cfg(any(test, target_os = "linux"))]
     pub(crate) local: SocketAddr,
     pub(crate) limits: SendLimits,
     readiness: Arc<Readiness>,
@@ -53,6 +60,7 @@ impl Socket {
         let io = IoSocket::from_std(opened.socket)?;
         Ok(Arc::new_cyclic(|socket| Self {
             io,
+            #[cfg(any(test, target_os = "linux"))]
             local: opened.local,
             limits: opened.limits,
             readiness: Arc::new(Readiness {

@@ -111,6 +111,17 @@ struct Held {
 }
 
 impl Sockets {
+    /// Opens the sockets a binding of `coverage` needs on this system, as
+    /// [`open_with`](Self::open_with) says.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a tokio runtime with its IO driver enabled.
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn open(coverage: &Coverage, port: u16, places: &Places) -> Result<Self, BindError> {
+        Self::open_with(coverage, port, places, sys::open_at)
+    }
+
     /// Opens the sockets a binding of `coverage` needs, in `places`, with
     /// `port`, or one the system chooses for 0. `open_at` opens each, and those
     /// that are needed later.
@@ -312,6 +323,19 @@ impl Sockets {
         let opened = (self.open_at)(local)?;
         let _in_runtime = self.runtime.enter();
         Socket::new(opened, &self.ready).context(RegisterSnafu)
+    }
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+impl Sockets {
+    /// The socket of a binding with one.
+    pub(crate) fn only(&self) -> Arc<Socket> {
+        let table = lock(&self.table);
+        let open = table.iter().flat_map(|table| table.open.values());
+        match open.collect::<Vec<_>>()[..] {
+            [held] => Arc::clone(&held.socket),
+            ref open => panic!("the binding has {} sockets", open.len()),
+        }
     }
 }
 

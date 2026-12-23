@@ -8,13 +8,17 @@ use nitori_clock_tokio::TokioClock;
 use sakuya_link::BindingId;
 
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::sys::SocketRequest;
+#[cfg(not(target_os = "linux"))]
+use crate::sys::open_at as open_here;
 use crate::{
     demux::{Charge, new_entry},
     network::{
         Change,
         fixture::{comes, index, interfaces, leaves},
     },
-    sys::{ControlSpace, SendLimits, SocketRequest},
+    sys::{ControlSpace, SendLimits},
 };
 
 mod changes;
@@ -556,6 +560,7 @@ fn an_address_is_open_while_it_has_a_socket() {
 }
 
 /// Opens a socket at an address of this system.
+#[cfg(target_os = "linux")]
 fn open_here(address: SocketAddr) -> Result<Opened, BindError> {
     sys::open(&SocketRequest {
         address,
@@ -566,19 +571,35 @@ fn open_here(address: SocketAddr) -> Result<Opened, BindError> {
 
 /// Sends to `to` from a socket of its own.
 fn send_here(to: SocketAddr, payload: &[u8]) {
-    let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let from: IpAddr = if to.is_ipv4() {
+        Ipv4Addr::LOCALHOST.into()
+    } else {
+        Ipv6Addr::LOCALHOST.into()
+    };
+    let peer = std::net::UdpSocket::bind((from, 0)).unwrap();
     peer.send_to(payload, to).unwrap();
 }
+
+/// A second loopback address, which every system of this kind has: Linux takes
+/// all of 127.0.0.0/8, and others may have 127.0.0.1 alone.
+const SECOND: &str = if cfg!(target_os = "linux") {
+    "127.0.0.2/32"
+} else {
+    "::1/128"
+};
 
 #[test]
 fn addresses_of_this_system_are_opened_read_closed_and_opened_again() {
     run(async {
-        let mut interfaces = interfaces(&[(1, &["127.0.0.1/32", "127.0.0.2/32"])]);
-        let coverage = host(IpVersions::V4);
+        let mut interfaces = interfaces(&[(1, &["127.0.0.1/32", SECOND])]);
+        let coverage = host(IpVersions::Both);
         let places = Places::of(&coverage, &interfaces);
         let sockets = Sockets::open_with(&coverage, 0, &places, open_here).unwrap();
         let port = sockets.bound.port();
-        let [first, second] = [1, 2].map(|last| SocketAddr::from(([127, 0, 0, last], port)));
+        let [first, second] = ["127.0.0.1/32", SECOND].map(|address| {
+            let (address, _) = address.split_once('/').unwrap();
+            SocketAddr::new(address.parse().unwrap(), port)
+        });
         assert_eq!(open_at(&sockets), [first, second]);
         send_here(first, b"first");
         assert_eq!(read_next(&sockets).await, [b"first"]);
@@ -586,11 +607,11 @@ fn addresses_of_this_system_are_opened_read_closed_and_opened_again() {
         assert_eq!(read_next(&sockets).await, [b"second"]);
 
         // Nobody holds it, so the port there is free at once.
-        interfaces.apply(leaves(1, "127.0.0.2/32"));
+        interfaces.apply(leaves(1, SECOND));
         follow(&sockets, &coverage, &interfaces);
         assert_eq!(open_at(&sockets), [first]);
         let other = std::net::UdpSocket::bind(second).unwrap();
-        interfaces.apply(comes(1, "127.0.0.2/32"));
+        interfaces.apply(comes(1, SECOND));
         let missing = follow(&sockets, &coverage, &interfaces);
         assert_eq!(missing.retry_after, Some(REOPEN_AFTER));
         drop(other);
@@ -603,11 +624,11 @@ fn addresses_of_this_system_are_opened_read_closed_and_opened_again() {
             let table = lock(&sockets.table);
             Arc::clone(&table.as_ref().unwrap().open[&second].socket)
         };
-        interfaces.apply(leaves(1, "127.0.0.2/32"));
+        interfaces.apply(leaves(1, SECOND));
         follow(&sockets, &coverage, &interfaces);
         assert!(std::net::UdpSocket::bind(second).is_err());
         send_here(second, b"meanwhile");
-        interfaces.apply(comes(1, "127.0.0.2/32"));
+        interfaces.apply(comes(1, SECOND));
         let found = follow(&sockets, &coverage, &interfaces);
         assert!(Arc::ptr_eq(&found.sockets[0], &held));
         assert_eq!(found.retry_after, None);
@@ -621,6 +642,7 @@ fn addresses_of_this_system_are_opened_read_closed_and_opened_again() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_address_that_the_loopback_interface_has_by_its_prefix_has_a_socket() {
     run(async {

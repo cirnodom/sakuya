@@ -3,7 +3,11 @@
 //!
 //! What the system says of a route is given as the local address it would send
 //! from. Looking that up takes system calls, and the changes of the network have
-//! to be taken in after it, so the caller does both before it has the interfaces.
+//! to be taken in after it, so the caller does both before it has the interfaces:
+//! that is `lookup`.
+
+#[cfg(not(target_os = "linux"))]
+mod lookup;
 
 use core::{
     cmp::Reverse,
@@ -51,15 +55,17 @@ pub(crate) fn replying(
     }
 }
 
-/// Whether a link to `peer` from an address of `holder` leaves where the routes
-/// lead, which [`outgoing`] then tells: from an address of the loopback interface
-/// to another host. Any other is on `holder`.
+/// Whether a link to `peer` from `local_ip`, an address of `holder`, leaves where
+/// the routes lead, which [`outgoing`] then tells: from an address of the loopback
+/// interface to another host, unless it is a link-local one, which is of no use
+/// elsewhere. Any other is on `holder`.
 pub(crate) fn leaves_by_routes(
     interfaces: &Interfaces,
+    local_ip: IpAddr,
     holder: InterfaceIndex,
     peer: SocketAddr,
 ) -> bool {
-    is_loopback(interfaces, holder) && !interfaces.has_anywhere(peer.ip())
+    is_loopback(interfaces, holder) && !link_local(local_ip) && !interfaces.has_anywhere(peer.ip())
 }
 
 /// The local address and the interface of a link to `peer`, to which the system

@@ -478,7 +478,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         let Some((local_ip, interface)) = received.arrival else {
             return Ok(());
         };
-        if !received.replyable() {
+        if !received.replyable() || !self.admits(interface) {
             return Ok(());
         }
         let local = scoped(local_ip, self.sockets.bound.port(), interface);

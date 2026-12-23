@@ -1,4 +1,4 @@
-//! In which order the listeners hear of a change.
+//! In which order the listeners hear of a change, and reading without a report.
 
 use std::sync::Arc;
 
@@ -26,12 +26,16 @@ impl NetworkListener for Recorder {
     }
 }
 
-/// What two listeners hear of `change`.
-fn heard_of(change: Change) -> Vec<(u8, Heard)> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("a runtime builds");
+        .expect("a runtime builds")
+}
+
+/// What two listeners hear of `change`.
+fn heard_of(change: Change) -> Vec<(u8, Heard)> {
+    let runtime = runtime();
     let _in_runtime = runtime.enter();
     let network = Network::open().expect("the interfaces are read");
     let heard = Arc::default();
@@ -67,4 +71,33 @@ fn listeners_hear_of_no_loss_when_nothing_was_lost() {
         heard_of(Change::Facts),
         [(1, Heard::Changed), (2, Heard::Changed)]
     );
+}
+
+#[test]
+fn what_no_report_told_is_found_by_reading_again() {
+    let runtime = runtime();
+    let _in_runtime = runtime.enter();
+    let network = Network::<Recorder>::open().expect("the interfaces are read");
+    let local = IpAddr::from([127, 0, 0, 1]);
+    let (loopback, address) = network
+        .watch
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .find_map(|update| match update {
+            Update::Address {
+                interface, address, ..
+            } if address.local == local => Some((interface, address)),
+            _ => None,
+        })
+        .expect("this host has the loopback address");
+    let gone = Update::AddressGone(loopback, address);
+    assert_eq!(network.interfaces().apply(gone), Change::Loss);
+    let before = network.generation();
+
+    network.catch_up();
+    assert!(!network.interfaces().has_anywhere(local));
+    network.read_again();
+    assert!(network.interfaces().has_anywhere(local));
+    assert_ne!(network.generation(), before);
 }

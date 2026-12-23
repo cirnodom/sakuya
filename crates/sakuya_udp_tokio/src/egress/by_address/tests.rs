@@ -113,17 +113,20 @@ fn a_datagram_to_an_address_of_the_loopback_interface_is_answered_where_it_arriv
 #[test]
 fn only_a_link_from_a_loopback_address_to_another_host_leaves_by_the_routes() {
     let interfaces = host();
-    for (holder, peer, by_routes) in [
-        (1, "192.0.2.77:443", true),
-        (1, "127.0.0.1:443", false),
-        (1, "192.0.2.5:443", false),
-        (2, "192.0.2.77:443", false),
-        (2, "198.51.100.77:443", false),
+    for (local, holder, peer, by_routes) in [
+        ("203.0.113.9", 1, "192.0.2.77:443", true),
+        ("203.0.113.9", 1, "127.0.0.1:443", false),
+        ("203.0.113.9", 1, "192.0.2.5:443", false),
+        ("192.0.2.5", 2, "192.0.2.77:443", false),
+        ("192.0.2.5", 2, "198.51.100.77:443", false),
+        ("2001:db8:1::9", 1, "[2001:db8::9]:443", true),
+        // It is an address of that interface alone.
+        ("fe80::1", 1, "[2001:db8::9]:443", false),
     ] {
         assert_eq!(
-            leaves_by_routes(&interfaces, index(holder), at(peer)),
+            leaves_by_routes(&interfaces, ip(local), index(holder), at(peer)),
             by_routes,
-            "{holder} to {peer}"
+            "{local} on {holder} to {peer}"
         );
     }
 }

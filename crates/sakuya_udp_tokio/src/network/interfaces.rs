@@ -40,7 +40,8 @@ pub(crate) struct InterfaceFacts {
     pub(crate) loopback: bool,
     /// Whether it is up and connected.
     pub(crate) running: bool,
-    /// How many times it was connected, where the system counts that.
+    /// How many times it was connected, where the system counts that, or another
+    /// count that goes up by more than one whenever it loses a connection.
     pub(crate) times_connected: Option<u32>,
 }
 
@@ -277,11 +278,13 @@ impl Interfaces {
     }
 
     /// Every interface.
+    #[cfg(target_os = "linux")]
     pub(crate) fn all(&self) -> Vec<InterfaceIndex> {
         self.interfaces.keys().copied().collect()
     }
 
     /// The interfaces that lead to other hosts: all but loopback ones.
+    #[cfg(target_os = "linux")]
     pub(crate) fn outward(&self) -> Vec<InterfaceIndex> {
         self.interfaces
             .iter()

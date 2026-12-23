@@ -5,9 +5,11 @@
 //! reported whenever it is asked something, and a wait on a binding or a link
 //! reads the reports that arrive meanwhile, for everyone.
 
+#[cfg(target_os = "linux")]
+use core::net::SocketAddr;
 use core::{
     future::Future,
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     pin::pin,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
@@ -33,8 +35,8 @@ mod interfaces;
 /// What the system has reported since it was last asked.
 pub(crate) enum Report {
     Updates(Vec<Update>),
-    /// Some reports were lost: only a new read of everything tells what the
-    /// interfaces are now.
+    /// Some reports were lost, or say only that something changed: a new read of
+    /// everything tells what the interfaces are now.
     Missed,
 }
 
@@ -76,7 +78,7 @@ pub(crate) struct Network<L> {
     interfaces: Mutex<Interfaces>,
     /// How many times the interfaces have changed; written under their lock.
     generation: AtomicU64,
-    /// Reports were lost and the interfaces could not be read again yet;
+    /// The interfaces have to be read again and could not be yet;
     /// written under their lock.
     outdated: AtomicBool,
     changed: Notify,
@@ -127,6 +129,17 @@ impl<L: NetworkListener> Network<L> {
     /// seen arrive yet.
     pub(crate) fn catch_up(&self) {
         self.take_reports(NetworkWatch::take_now);
+    }
+
+    /// Reads everything again, whether or not a report says that something
+    /// changed: for when a call shows what no report has told.
+    #[cfg(any(test, not(target_os = "linux")))]
+    pub(crate) fn read_again(&self) {
+        {
+            let _interfaces = self.interfaces();
+            self.outdated.store(true, Ordering::Relaxed);
+        }
+        self.catch_up();
     }
 
     fn take_reports(&self, take: fn(&NetworkWatch) -> Option<Report>) {
@@ -204,6 +217,7 @@ impl<L: NetworkListener> Network<L> {
 
     /// Where the system sends datagrams from `port` to `peer`, given the local
     /// address or the interface they are sent from.
+    #[cfg(target_os = "linux")]
     pub(crate) fn route(
         &self,
         port: u16,
@@ -216,6 +230,7 @@ impl<L: NetworkListener> Network<L> {
 
     /// Whether a route leads from `port` to `peer` through `interface`; also
     /// `true` when the system does not say.
+    #[cfg(target_os = "linux")]
     pub(crate) fn leads(&self, port: u16, peer: SocketAddr, interface: InterfaceIndex) -> bool {
         self.watch.leads(port, peer, interface).unwrap_or(true)
     }

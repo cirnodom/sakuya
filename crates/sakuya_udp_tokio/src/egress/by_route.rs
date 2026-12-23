@@ -15,6 +15,12 @@ use crate::{
 };
 
 impl<C: MonotonicClock + 'static> Shared<C> {
+    /// Whether the binding takes what arrives on an interface: always, because a
+    /// socket gets only what arrives on the interface it is kept to.
+    pub(crate) fn admits(&self, _arrival: InterfaceIndex) -> bool {
+        true
+    }
+
     /// The local address and the interface of a link to `peer`, which is asked
     /// for without either. `only` is the one interface it may use, if there is
     /// one.

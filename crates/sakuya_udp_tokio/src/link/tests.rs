@@ -156,9 +156,12 @@ fn a_failed_send_leaves_out_only_what_it_had_and_the_failure_can_come_from() {
     // After a plain send, a marked one, a GSO batch, and a marked batch.
     let expected = [
         (Failure::Interrupted, [TryAgain; 4]),
+        #[cfg(target_os = "linux")]
         (Failure::Segmentation, [refused, refused, no_gso, no_gso]),
         (Failure::SendOption, [refused, no_ecn, no_gso, no_gso]),
         (Failure::TooLarge, [too_large; 4]),
+        #[cfg(not(target_os = "linux"))]
+        (Failure::AddressGone, [refused; 4]),
         (Failure::Passing, [refused; 4]),
         (Failure::Fatal, [EndBinding; 4]),
     ];

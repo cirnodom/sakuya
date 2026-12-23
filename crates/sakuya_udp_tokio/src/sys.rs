@@ -1,6 +1,7 @@
 //! What the driver asks of the system's sockets and network, and what it gets
-//! back. The system calls are in [`linux`].
+//! back. The system calls are in a module for each system.
 
+#[cfg(target_os = "linux")]
 mod linux;
 
 use std::{
@@ -10,6 +11,7 @@ use std::{
 
 use sakuya_link::EcnCodepoint;
 
+#[cfg(target_os = "linux")]
 pub(crate) use self::linux::{
     ADDRESS_IN_USE, ADDRESS_NOT_AVAILABLE, BAD_SOCKET, ControlSpace, INTERFACE_GONE, IoSocket,
     LOOPBACK_TAKES_ITS_PREFIXES, MAX_GSO_BYTES, MAX_GSO_SEGMENTS, NetworkWatch, SocketRequest,
@@ -82,9 +84,10 @@ impl Received {
     /// Whether a reply can go back: the datagrams came from a unicast
     /// address and port and were sent to this side alone.
     ///
-    /// The kernel refuses to send to port 0, or from a broadcast or
-    /// multicast address, with the same `EINVAL` that a socket gives when
-    /// it cannot segment or mark ECN, so such datagrams get no link.
+    /// No program takes replies at port 0. Linux refuses to send there, or
+    /// from a broadcast or multicast address, with the same `EINVAL` that a
+    /// socket gives when it cannot segment or mark ECN. So such datagrams get
+    /// no link.
     pub(crate) fn replyable(&self) -> bool {
         !self.to_group && unicast(self.peer)
     }
@@ -106,15 +109,19 @@ fn unicast(address: SocketAddr) -> bool {
 pub(crate) struct Send<'a> {
     pub(crate) payloads: &'a [IoSlice<'a>],
     pub(crate) peer: SocketAddr,
-    /// The ECN bits to set; `None` leaves the TOS or traffic class alone.
+    /// The ECN bits to set; `None` sends without a mark.
     pub(crate) ecn: Option<u8>,
-    /// The local address to send from.
+    /// The local address to send from. On other systems each socket is bound to
+    /// one, and sends from it through the interface that has it.
+    #[cfg(target_os = "linux")]
     pub(crate) local_ip: IpAddr,
     /// The interface to send through.
+    #[cfg(target_os = "linux")]
     pub(crate) interface: InterfaceIndex,
     pub(crate) segment: Option<u16>,
     /// The socket is IPv6, so IPv4 peers are reached at their mapped
     /// address.
+    #[cfg(target_os = "linux")]
     pub(crate) ipv6_socket: bool,
 }
 
@@ -124,11 +131,16 @@ pub(crate) enum Failure {
     /// Nothing happened: the same call can be made again.
     Interrupted,
     /// What a system or driver that cannot segment gives.
+    #[cfg(target_os = "linux")]
     Segmentation,
     /// What refusing an option of the send gives: segmentation or ECN.
     SendOption,
     /// The datagram is larger than the interface takes.
     TooLarge,
+    /// The local address is not one of this host any more. A socket that is bound
+    /// to it works again once it is back.
+    #[cfg(not(target_os = "linux"))]
+    AddressGone,
     /// It concerns this datagram, its peer or the moment.
     Passing,
     /// The socket can do nothing more.
@@ -156,6 +168,7 @@ pub(crate) fn canonical(address: SocketAddr) -> SocketAddr {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
