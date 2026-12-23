@@ -1138,6 +1138,7 @@ fn open_waiters_are_woken_fifo_up_to_credit_and_cancelled_waiters_are_removed() 
 }
 
 mod acknowledged;
+mod ends;
 mod send_buffer_limit;
 
 /// A fixed send buffer limit of `bytes`.

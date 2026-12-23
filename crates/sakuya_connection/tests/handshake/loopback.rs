@@ -40,7 +40,11 @@ use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
     role::Role,
-    transport_parameters::{integer::InitialMaxData, preferred_address::PreferredAddress},
+    stream_count::StreamCount,
+    transport_parameters::{
+        integer::{InitialMaxData, InitialMaxStreamDataUni, InitialMaxStreamsUni},
+        preferred_address::PreferredAddress,
+    },
 };
 
 use super::{
@@ -72,6 +76,8 @@ pub(super) struct Options {
     /// How much the client first lets the server send on the connection;
     /// as the fixtures' parameters say when `None`.
     pub(super) client_max_data: Option<VarInt>,
+    /// How many unidirectional streams the server first lets the client open.
+    pub(super) server_max_streams_uni: Option<StreamCount>,
     /// A preferred address the server states although it chose a zero-length
     /// connection ID, which a server must not do (RFC 9000 §18.2).
     pub(super) server_preferred_address_without_id: Option<PreferredAddress>,
@@ -88,6 +94,7 @@ impl Default for Options {
             server_validation: AddressValidation::NotValidated,
             preread: false,
             client_max_data: None,
+            server_max_streams_uni: None,
             server_preferred_address_without_id: None,
         }
     }
@@ -335,6 +342,15 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                     first_local(&SERVER_CID, 0x5e),
                 );
                 args.initial_destination_registration = Some(());
+                if let Some(streams) = options.server_max_streams_uni {
+                    let parameters = &mut args.common.transport_parameters;
+                    *sakuya_wire::parts::Lookup::<Option<InitialMaxStreamsUni>, _>::get_mut(
+                        &mut *parameters,
+                    ) = Some(InitialMaxStreamsUni::new(streams));
+                    *sakuya_wire::parts::Lookup::<Option<InitialMaxStreamDataUni>, _>::get_mut(
+                        parameters,
+                    ) = Some(InitialMaxStreamDataUni::new(VarInt::from_u32(16_384)));
+                }
                 if options.server_preferred_address_without_id.is_some() {
                     args.state.first_local_connection_id = FirstLocalConnectionId::ZeroLength;
                     args.state.local_connection_id_issuer = LocalConnectionIdIssuer::new(

@@ -32,6 +32,7 @@
 //! ([`StreamSet::driver_panicked`]): who waits is woken, and every
 //! operation of the application reports the end without changing anything.
 
+pub mod ends;
 #[cfg(test)]
 mod tests;
 
@@ -909,6 +910,16 @@ where
             waiter.forget();
             return Poll::Ready(Err(LayerEndedError::new(end.clone())));
         }
+        self.accept_next(directionality, waiter).map(Ok)
+    }
+
+    /// As [`poll_accept_now`](Self::poll_accept_now) while the layer has not
+    /// ended.
+    fn accept_next(
+        &mut self,
+        directionality: Directionality,
+        waiter: StreamWaiter<'_>,
+    ) -> Poll<StreamId> {
         let (accepted, let_go) = self.set.accept_peer(directionality, waiter);
         if let Some(id) = accepted
             && !self.set.receivers.contains_key(&id)
@@ -916,10 +927,7 @@ where
             self.create_peer_stream(id);
         }
         drop(let_go);
-        match accepted {
-            Some(id) => Poll::Ready(Ok(id)),
-            None => Poll::Pending,
-        }
+        accepted.map_or(Poll::Pending, Poll::Ready)
     }
 
     /// The holder of the sending part of `id` gave its credential back:

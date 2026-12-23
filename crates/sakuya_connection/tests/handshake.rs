@@ -28,6 +28,8 @@ mod authority;
 mod driver_ack_timer;
 #[path = "handshake/driver_link_ceiling.rs"]
 mod driver_link_ceiling;
+#[path = "handshake/layer_call.rs"]
+mod layer_call;
 #[path = "handshake/loopback.rs"]
 mod loopback;
 #[path = "handshake/negotiation.rs"]
