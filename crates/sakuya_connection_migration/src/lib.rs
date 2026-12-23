@@ -5,8 +5,9 @@
 //! switching to it.
 //!
 //! Poll [`migrate_to_preferred_address`] alongside the client driver for
-//! the default search, or [`migrate_to_preferred_address_with`] to choose
-//! the next address yourself. [`MigrationStatus::Submitted`] gives the
+//! the default search, which skips loopback addresses, or
+//! [`migrate_to_preferred_address_with`] to choose the next address
+//! yourself. [`MigrationStatus::Submitted`] gives the
 //! caller a probe to observe while the connection validates the path.
 
 #![no_std]
@@ -112,13 +113,28 @@ impl<E, P> MigrationOutcome<E, P> {
 /// Wait for confirmation, then try IPv4 before IPv6. Poll alongside the
 /// connection driver. Dropping the future cancels any outstanding connect.
 /// Already submitted validation belongs to the connection.
+///
+/// Loopback addresses are skipped: a server could otherwise direct the
+/// client's packets to a service on the client's host (RFC 9000 §21.5.6).
+/// So are unspecified addresses, which name no destination and which some
+/// systems take for the host itself. To migrate to one, choose it with
+/// [`migrate_to_preferred_address_with`].
 pub async fn migrate_to_preferred_address<H: ClientMigration>(
     connection: H,
 ) -> Result<MigrationOutcome<<H::Link as Link>::ConnectBesideError, H::Probe>, H::Error>
 where
     H::Link: Link<Peer: Sum + 'static, ConnectBesideError: fmt::Display>,
 {
-    migrate_to_preferred_address_with(connection, |cx| cx.untried().next()).await
+    migrate_to_preferred_address_with(connection, first_beyond_this_host).await
+}
+
+/// The first untried address that is neither a loopback nor an unspecified
+/// address, also not as an IPv4-mapped IPv6 address.
+fn first_beyond_this_host(cx: &PreferredAddressContext<'_>) -> Option<SocketAddr> {
+    cx.untried().find(|address| {
+        let ip = address.ip().to_canonical();
+        !ip.is_loopback() && !ip.is_unspecified()
+    })
 }
 
 /// Select from the advertised addresses with the host's own callback.

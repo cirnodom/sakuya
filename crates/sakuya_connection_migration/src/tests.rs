@@ -14,7 +14,7 @@ use nitori_hetero::sum::Sum3;
 
 use super::{
     Attempt, MigrationStatus, PreferredAddressFamilies, SocketAddr, Unavailable, connect_beside,
-    search, while_current,
+    first_beyond_this_host, search, while_current,
 };
 
 fn ipv4() -> SocketAddrV4 {
@@ -232,9 +232,7 @@ fn the_recommended_policy_tries_the_addresses_of_a_preferred_address_in_order_ea
         unreachable!("one of each family")
     };
     let choose = |offered: PreferredAddressFamilies, failed: &[SocketAddr]| {
-        super::PreferredAddressContext::new(&offered, failed)
-            .untried()
-            .next()
+        first_beyond_this_host(&super::PreferredAddressContext::new(&offered, failed))
     };
     let both = PreferredAddressFamilies::Both(v4, v6);
     assert_eq!(choose(both, &[]), Some(ipv4));
@@ -242,4 +240,42 @@ fn the_recommended_policy_tries_the_addresses_of_a_preferred_address_in_order_ea
     assert_eq!(choose(both, &[ipv4, ipv6]), None);
     assert_eq!(choose(PreferredAddressFamilies::Ipv6(v6), &[]), Some(ipv6));
     assert_eq!(choose(PreferredAddressFamilies::Ipv4(v4), &[ipv4]), None);
+}
+
+#[test]
+fn the_recommended_policy_skips_addresses_of_the_host_itself() {
+    let v4 = |address: &str| address.parse::<SocketAddrV4>().unwrap();
+    let v6 = |address: &str| address.parse::<SocketAddrV6>().unwrap();
+    let choose = |offered: PreferredAddressFamilies| {
+        first_beyond_this_host(&super::PreferredAddressContext::new(&offered, &[]))
+    };
+    for here in ["127.0.0.1:443", "127.8.9.1:443", "0.0.0.0:443"] {
+        assert_eq!(
+            choose(PreferredAddressFamilies::Ipv4(v4(here))),
+            None,
+            "{here}"
+        );
+        assert_eq!(
+            choose(PreferredAddressFamilies::Both(v4(here), ipv6())),
+            Some(ipv6().into()),
+            "{here}"
+        );
+    }
+    for here in [
+        "[::1]:443",
+        "[::]:443",
+        "[::ffff:127.0.0.1]:443",
+        "[::ffff:0.0.0.0]:443",
+    ] {
+        assert_eq!(
+            choose(PreferredAddressFamilies::Ipv6(v6(here))),
+            None,
+            "{here}"
+        );
+        assert_eq!(
+            choose(PreferredAddressFamilies::Both(ipv4(), v6(here))),
+            Some(ipv4().into()),
+            "{here}"
+        );
+    }
 }
