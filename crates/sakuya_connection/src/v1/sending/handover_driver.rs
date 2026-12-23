@@ -113,10 +113,15 @@ where
 const REFUSED_FILLING_PAUSE: Duration = DEFAULT_MAX_ACK_DELAY;
 
 /// Wait out the pause after a refused filling. Everything the link path
-/// sends waits, ACK frames included; draining ends the wait early.
+/// sends waits, ACK frames included. Draining ends the wait early, and so
+/// does a close since the filling, which was not `filled_closing` then: the
+/// closing period can be shorter than the pause, and the close packet has yet
+/// to be tried once.
 #[call]
-pub(crate) async fn pause_after_refusal<W, T, P, S>(host: &mut impl LentAccess<Family = W>)
-where
+pub(crate) async fn pause_after_refusal<W, T, P, S>(
+    host: &mut impl LentAccess<Family = W>,
+    filled_closing: bool,
+) where
     W: CallFamily<K = LinkPath<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
     for<'a> CallView<
@@ -136,14 +141,18 @@ where
         driver.needs().sleep_for(REFUSED_FILLING_PAUSE)
     }));
     poll_fn(|cx| {
-        let draining = host.with(|mut driver| {
+        let ends = host.with(|mut driver| {
             let needs = driver.needs();
             needs.wake_handover_on_role_change(cx.waker());
-            needs
-                .send_state()
-                .is_none_or(|state| matches!(state.role, LinkPathRoleKind::Draining))
+            needs.send_state().is_none_or(|state| match state.role {
+                LinkPathRoleKind::Draining => true,
+                LinkPathRoleKind::Closing => !filled_closing,
+                LinkPathRoleKind::Candidate
+                | LinkPathRoleKind::Active
+                | LinkPathRoleKind::Settling => false,
+            })
         });
-        if draining {
+        if ends {
             return Poll::Ready(());
         }
         sleep.as_mut().poll(cx)

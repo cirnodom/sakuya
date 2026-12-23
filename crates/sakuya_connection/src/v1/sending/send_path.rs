@@ -506,7 +506,7 @@ where
             Handover::Refused => (unanswered - 1).min(fill.batch.len()),
         };
         if handover == Handover::Refused && unanswered == 0 {
-            host.pause_after_refusal::<S>().await;
+            host.pause_after_refusal::<S>(fill.closing).await;
         }
     }
 }
