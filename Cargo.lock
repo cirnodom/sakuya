@@ -969,6 +969,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "sakuya_connection_keep_alive"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "kasen_handshake",
+ "nitori_bytes",
+ "nitori_call",
+ "nitori_crypto_aws_lc",
+ "nitori_driver",
+ "sakuya_connection",
+ "sakuya_datagram_routing_v1",
+ "sakuya_link",
+ "sakuya_recovery_v1",
+ "sakuya_stream_v1",
+ "sakuya_test_support",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_v1",
+ "snafu",
+]
+
+[[package]]
 name = "sakuya_connection_migration"
 version = "0.0.0"
 dependencies = [
