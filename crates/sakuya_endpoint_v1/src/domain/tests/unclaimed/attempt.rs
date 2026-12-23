@@ -162,7 +162,7 @@ fn once_started_the_receiver_judges_what_it_reads() {
     routing.route(&before);
     // The deliverer looks once at who judges each datagram, so the one before
     // and the ones after the switch stand for every way they can interleave.
-    let _registration = born.receiver.leave_incoming();
+    let _registration = born.receiver.leave_incoming(ReaderKind::Connection);
     assert_eq!(routing.domain.births.accounts().incoming().used(), 0);
 
     // Another source is still left out as it is delivered.
@@ -216,7 +216,7 @@ fn once_started_a_datagram_without_room_makes_no_second_attempt() {
         20 << 10,
     );
     let mut born = registered(&routing, &mut queue);
-    let _registration = born.receiver.leave_incoming();
+    let _registration = born.receiver.leave_incoming(ReaderKind::Connection);
     // Read by nobody, so that the receive area fills up.
     let bytes = packet(LongPacketType::Initial, SCID, 1200);
     for _ in 0..100 {
@@ -240,9 +240,13 @@ fn the_registration_leaves_the_receiver_when_the_attempt_starts() {
     let (routing, mut queue) = Routing::new();
     let index = || routing.domain.router.index().registration_count();
     let mut born = registered(&routing, &mut queue);
-    let registration = born.receiver.leave_incoming();
+    let registration = born.receiver.leave_incoming(ReaderKind::Connection);
     assert!(registration.is_some());
-    assert!(born.receiver.leave_incoming().is_none());
+    assert!(
+        born.receiver
+            .leave_incoming(ReaderKind::Connection)
+            .is_none()
+    );
 
     // The entry was in place all along, and still leads to the receiver.
     assert_eq!(index(), 1);
@@ -274,7 +278,7 @@ fn a_handed_off_attempt_takes_only_the_clients_datagrams_whatever_its_destinatio
         );
         let first = packet_to(dcid, LongPacketType::Initial, SCID, 1200);
         let mut born = registered_with(&routing, &mut queue, &first);
-        let registration = born.receiver.leave_incoming();
+        let registration = born.receiver.leave_incoming(ReaderKind::Forwarder);
         let mut handed_off = PassthroughReceiver::new(
             Arc::clone(&routing.domain),
             born.receiver,
@@ -304,5 +308,58 @@ fn a_handed_off_attempt_takes_only_the_clients_datagrams_whatever_its_destinatio
         };
         assert_eq!(datagram.payload().as_ref(), own.as_slice());
         assert_nothing_for_the_host(&routing, &mut queue);
+    }
+}
+
+// The receiver of a hand-off takes nothing but the client's own packets, so
+// what others send to the same connection ID is not to take its room either.
+#[test]
+fn others_cannot_fill_the_receiver_of_a_handed_off_attempt() {
+    for dcid in [&[0x83; 8][..], &[]] {
+        let (routing, mut queue) = Routing::configured(
+            MemoryBinding::new(),
+            BindingDeclarations::default(),
+            20 << 10,
+        );
+        let other = Routing::attach(
+            Arc::clone(&routing.domain),
+            MemoryBinding::new(),
+            BindingDeclarations::default(),
+        );
+        let first = packet_to(dcid, LongPacketType::Initial, SCID, 1200);
+        let mut born = registered_with(&routing, &mut queue, &first);
+        let registration = born.receiver.leave_incoming(ReaderKind::Forwarder);
+        let mut handed_off = PassthroughReceiver::new(
+            Arc::clone(&routing.domain),
+            born.receiver,
+            registration,
+            routing.link.id().clone(),
+            ConnectionId::new(&SCID).unwrap(),
+            smallvec![VERSION],
+        );
+
+        let foreign = packet_to(dcid, LongPacketType::Initial, SCID, 1200);
+        let mut cx = Context::from_waker(Waker::noop());
+        // Nobody reads the receiver meanwhile.
+        for _ in 0..100 {
+            other.route(&foreign);
+            while let Poll::Ready(Some(current)) = pin!(queue.next()).poll(&mut cx) {
+                current.discard();
+            }
+        }
+        assert_eq!(
+            routing.domain.births.accounts().receive_area_full(),
+            0,
+            "others filled the receiver, to {dcid:?}"
+        );
+
+        let own = packet_to(dcid, LongPacketType::Initial, SCID, 1300);
+        routing.route(&own);
+        // Before anyone reads it, its copy for the host is released already.
+        assert_nothing_for_the_host(&routing, &mut queue);
+        let Poll::Ready(datagram) = pin!(handed_off.recv()).poll(&mut cx) else {
+            panic!("the client's datagram had no room, to {dcid:?}");
+        };
+        assert_eq!(datagram.payload().as_ref(), own.as_slice());
     }
 }

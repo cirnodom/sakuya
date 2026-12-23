@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     address_token::AddressTokens,
-    choices::{LocalOf, PeerOf},
+    choices::{LocalOf, PeerOf, ReaderKind},
 };
 use core::{
     marker::PhantomData,
@@ -489,7 +489,7 @@ fn handoff<E: EndpointChoices, S: AcceptingServerRole<E>>(
     let client = link.id().clone();
     // The receiver goes to the application, whose memory it is, and which
     // judges what it receives.
-    let registration = receiver.leave_incoming();
+    let registration = receiver.leave_incoming(ReaderKind::Forwarder);
     let zero_rtt = held
         .into_iter()
         .map(|held| match held {

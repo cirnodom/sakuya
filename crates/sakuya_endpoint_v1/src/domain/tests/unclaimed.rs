@@ -7,6 +7,7 @@ mod stopped;
 use super::*;
 use crate::{
     binding::{Accepting, BindingDriver, shared::BindingShared},
+    choices::ReaderKind,
     endpoint::EndpointBindingDriver,
     issuer::generator::ConnectionIdLimits,
     memory_link::MemoryPeer,
@@ -381,7 +382,7 @@ fn a_birth_keeps_its_declaration_and_a_late_decline_still_rechecks_existing_entr
         panic!("the original binding is active");
     };
     // Judge while reading, as a started connection does.
-    let _registration = born.receiver.leave_incoming();
+    let _registration = born.receiver.leave_incoming(ReaderKind::Connection);
     let follow = initial(1300);
     routing.route(&follow);
     let declined = born.receiver.lock().box_front().expect("first offer");

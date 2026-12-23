@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     address_token::{AddressTokens, DatedNewTokenIssuer, NewTokenAddress},
-    choices::ZeroLengthOccupancyOf,
+    choices::{ReaderKind, ZeroLengthOccupancyOf},
     config::{PreferredAddressConfig, thresholds_against_clock},
     connection::{RegisterFirstLocalError, make_connection, register_first_local},
     endpoint::BindingStoppedError,
@@ -345,7 +345,7 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
     // From here the receiver is the connection's, which judges what it
     // reads: the client may now change its address. The registration it
     // was found by stays in place and goes to the connection by itself.
-    let initial_destination_registration = route.receiver.leave_incoming();
+    let initial_destination_registration = route.receiver.leave_incoming(ReaderKind::Connection);
     let StartingFlight {
         route:
             RegisteredRoute {
