@@ -21,15 +21,17 @@ fn shared_with(socket: OwnedFd) -> Arc<Shared<TokioClock>> {
     let opened = sys::Opened {
         socket: std::net::UdpSocket::from(socket),
         local: SocketAddr::from((Ipv4Addr::LOCALHOST, 4433)),
-        no_fragment_v4: true,
-        no_fragment_v6: false,
+        limits: SendLimits {
+            no_fragment_v4: true,
+            no_fragment_v6: false,
+            send_buffer: None,
+        },
     };
     let socket = Socket::new(opened, &ready).unwrap();
     socket.wait_for_more().unwrap();
     let sockets = Sockets {
         bound: socket.local,
-        no_fragment_v4: true,
-        no_fragment_v6: false,
+        limits: socket.limits,
         layout: Layout::One(socket),
         by_interface: Mutex::default(),
         ready,

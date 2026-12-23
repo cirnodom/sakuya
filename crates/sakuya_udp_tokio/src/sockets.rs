@@ -1,11 +1,14 @@
 //! The sockets of a binding, and which of them have something to read. Which
-//! sockets a binding has is in [`per_interface`].
+//! sockets a binding has is in [`per_interface`], and in `per_address` for
+//! systems that do not keep a socket to an interface.
 
+#[cfg(any(test, not(target_os = "linux")))]
+mod per_address;
 mod per_interface;
 
 use core::{
     future::poll_fn,
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll, Waker},
     time::Duration,
@@ -22,7 +25,7 @@ use futures_util::task::AtomicWaker;
 pub(crate) use self::per_interface::{Places, Sockets};
 use crate::{
     shared::lock,
-    sys::{IoSocket, Opened},
+    sys::{IoSocket, Opened, SendLimits},
 };
 
 /// How often a binding with several sockets looks for another port when the
@@ -31,11 +34,17 @@ use crate::{
 /// interface or address alone.
 const PORT_ATTEMPTS: usize = 16;
 
+/// How long after a socket could not be opened it is tried again, while nothing
+/// changes on the network: another program may release the port, or this process
+/// other files.
+const REOPEN_AFTER: Duration = Duration::from_secs(5);
+
 /// A socket of a binding.
 pub(crate) struct Socket {
     pub(crate) io: IoSocket,
     /// The address it is bound to.
     pub(crate) local: SocketAddr,
+    pub(crate) limits: SendLimits,
     readiness: Arc<Readiness>,
 }
 
@@ -45,6 +54,7 @@ impl Socket {
         Ok(Arc::new_cyclic(|socket| Self {
             io,
             local: opened.local,
+            limits: opened.limits,
             readiness: Arc::new(Readiness {
                 socket: Weak::clone(socket),
                 queued: AtomicBool::new(false),
@@ -112,21 +122,21 @@ pub(crate) struct Ready {
     reader: AtomicWaker,
 }
 
+/// The socket of a place that needs one.
+enum Obtained {
+    /// It was there.
+    Open(Arc<Socket>),
+    /// It has just been put there, and is not read yet.
+    New(Arc<Socket>),
+}
+
 /// What became of the places where a binding was without a socket.
 #[derive(Default)]
 pub(crate) struct Reopened {
-    /// Those just opened, which are not read yet.
+    /// Those just put there, which are not read yet.
     pub(crate) sockets: Vec<Arc<Socket>>,
     /// How long after this to try again, if a place is still without one.
     pub(crate) retry_after: Option<Duration>,
-}
-
-/// The most bytes one UDP datagram carries to `peer`.
-fn largest_payload(peer: IpAddr) -> usize {
-    match peer {
-        IpAddr::V4(_) => 65_507,
-        IpAddr::V6(_) => 65_527,
-    }
 }
 
 impl Ready {

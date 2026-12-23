@@ -229,15 +229,17 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     pub(crate) fn end_what_was_lost(&self) {
         let tie = self.coverage.tie;
         let holds = self.network.interfaces().holds(&tie);
-        match tie {
-            _ if holds => {}
-            Tie::Host => {}
-            Tie::Interface(interface, _) => {
-                return self.end_with(BindingEndedError::InterfaceGone { interface });
-            }
-            Tie::Address(_, address, _) => {
-                return self.end_with(BindingEndedError::AddressGone { address });
-            }
+        let gone = match tie {
+            _ if holds => None,
+            Tie::Host => None,
+            Tie::Interface(interface, _) => Some(BindingEndedError::InterfaceGone { interface }),
+            Tie::Address(_, address, _) => Some(BindingEndedError::AddressGone { address }),
+        };
+        if let Some(gone) = gone {
+            self.end_with(gone);
+            // Also when it had ended before for another reason.
+            self.sockets.close();
+            return;
         }
         let mut ended = Vec::new();
         let unaccepted: Vec<_> = {

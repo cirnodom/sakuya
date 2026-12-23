@@ -3,10 +3,7 @@
 //! Beside the one of a specific IPv6 address, there is one for each interface
 //! that only sends.
 
-use core::{
-    net::{IpAddr, SocketAddr},
-    time::Duration,
-};
+use core::net::SocketAddr;
 use std::{
     collections::{HashMap, hash_map::Entry},
     io,
@@ -16,7 +13,7 @@ use std::{
 use snafu::ResultExt;
 use tokio::runtime::Handle;
 
-use super::{PORT_ATTEMPTS, Ready, Reopened, Socket, largest_payload};
+use super::{Obtained, PORT_ATTEMPTS, REOPEN_AFTER, Ready, Reopened, Socket};
 use crate::{
     BindError,
     demux::LinkEntry,
@@ -24,13 +21,8 @@ use crate::{
     network::{Interfaces, Tie},
     request::{InterfaceIndex, IpVersions},
     shared::lock,
-    sys::{self, SocketRequest},
+    sys::{self, SendLimits, SocketRequest},
 };
-
-/// How long after a socket for an interface could not be opened it is tried
-/// again, while nothing changes on the network: another program may release the
-/// port, or this process other files.
-const REOPEN_AFTER: Duration = Duration::from_secs(5);
 
 /// Where a binding needs sockets, by the interfaces at one moment.
 pub(crate) enum Places {
@@ -60,8 +52,8 @@ pub(crate) struct Sockets {
     /// The address they are bound to; the unspecified one for a binding of more
     /// than one address.
     pub(crate) bound: SocketAddr,
-    no_fragment_v4: bool,
-    no_fragment_v6: bool,
+    /// What all of those that were opened first allow.
+    limits: SendLimits,
     layout: Layout,
     /// The sockets of one interface each.
     by_interface: Mutex<HashMap<InterfaceIndex, Arc<Socket>>>,
@@ -69,14 +61,6 @@ pub(crate) struct Sockets {
     /// The runtime of the sockets: one for a new interface is opened by
     /// whichever call takes in that the interface is there.
     runtime: Handle,
-}
-
-/// The socket of an interface.
-enum Obtained {
-    /// It was open.
-    Open(Arc<Socket>),
-    /// It has just been opened, and is not read yet.
-    New(Arc<Socket>),
 }
 
 enum Layout {
@@ -111,14 +95,12 @@ impl Sockets {
             dual_stack,
             device,
         })?;
-        let (no_fragment_v4, no_fragment_v6) = (opened.no_fragment_v4, opened.no_fragment_v6);
         let ready = Arc::<Ready>::default();
         let socket = Socket::new(opened, &ready).context(RegisterSnafu)?;
         socket.wait_for_more().context(RegisterSnafu)?;
         let sockets = Self {
             bound: socket.local,
-            no_fragment_v4,
-            no_fragment_v6,
+            limits: socket.limits,
             layout: match places {
                 Places::OneWithSenders(_) => Layout::OneWithSenders(socket),
                 Places::One | Places::PerInterface(_) => Layout::One(socket),
@@ -153,8 +135,12 @@ impl Sockets {
             return Err(BindError::NoInterface);
         };
         let bound = first.local;
-        let no_fragment_v4 = opened.iter().all(|(_, opened)| opened.no_fragment_v4);
-        let no_fragment_v6 = opened.iter().all(|(_, opened)| opened.no_fragment_v6);
+        let all = || opened.iter().map(|(_, opened)| opened.limits);
+        let limits = SendLimits {
+            no_fragment_v4: all().all(|limits| limits.no_fragment_v4),
+            no_fragment_v6: all().all(|limits| limits.no_fragment_v6),
+            send_buffer: all().filter_map(|limits| limits.send_buffer).min(),
+        };
         let ready = Arc::<Ready>::default();
         let mut by_interface = HashMap::with_capacity(opened.len());
         for (interface, opened) in opened {
@@ -164,8 +150,7 @@ impl Sockets {
         }
         Ok(Self {
             bound,
-            no_fragment_v4,
-            no_fragment_v6,
+            limits,
             layout: Layout::PerInterface { dual_stack },
             by_interface: Mutex::new(by_interface),
             ready,
@@ -189,15 +174,10 @@ impl Sockets {
         Ok(())
     }
 
-    /// The most bytes of a datagram to `peer` that the sockets can send, whatever
-    /// its interface takes; `None` if they could not be kept from fragmenting
-    /// it.
-    pub(crate) fn largest_unfragmented(&self, peer: IpAddr) -> Option<usize> {
-        let no_fragment = match peer {
-            IpAddr::V4(_) => self.no_fragment_v4,
-            IpAddr::V6(_) => self.no_fragment_v6,
-        };
-        no_fragment.then(|| largest_payload(peer))
+    /// The most bytes of a datagram that can be sent for `entry`, whatever its
+    /// interface takes; `None` if it could not be kept from being fragmented.
+    pub(crate) fn largest_unfragmented<I>(&self, entry: &LinkEntry<I>) -> Option<usize> {
+        self.limits.largest_unfragmented(entry.id.peer.ip())
     }
 
     /// The socket that sends for `entry` through its interface, which is a
@@ -254,6 +234,11 @@ impl Sockets {
         lock(&self.by_interface).retain(|interface, _| interfaces.get(*interface).is_some());
     }
 
+    /// The binding has ended because what it covers is gone. Nothing is closed
+    /// here: on Linux the sockets close when the binding and its links are
+    /// dropped, and until then the port is taken.
+    pub(crate) fn close(&self) {}
+
     /// The socket of `interface`, opened if there is none.
     fn on(&self, interface: InterfaceIndex) -> io::Result<Arc<Socket>> {
         Ok(match self.obtain(interface)? {
@@ -284,8 +269,8 @@ impl Sockets {
                     .map_err(BindError::into_system_error)?;
                 // The links report whether they are kept from fragmenting by
                 // what the first sockets said.
-                if self.no_fragment_v4 && !opened.no_fragment_v4
-                    || self.no_fragment_v6 && !opened.no_fragment_v6
+                if self.limits.no_fragment_v4 && !opened.limits.no_fragment_v4
+                    || self.limits.no_fragment_v6 && !opened.limits.no_fragment_v6
                 {
                     return Err(io::ErrorKind::Unsupported.into());
                 }

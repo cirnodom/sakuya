@@ -33,7 +33,7 @@ use snafu::ResultExt;
 use tokio::{io::Interest, net::UdpSocket};
 
 pub(crate) use self::rtnetlink::NetworkWatch;
-use super::{Failure, Opened, Received, Send, canonical, canonical_ip, ecn_codepoint};
+use super::{Failure, Opened, Received, Send, SendLimits, canonical, canonical_ip, ecn_codepoint};
 use crate::{
     driver::{
         BindError, CreateSnafu, DualStackSnafu, Ipv4PacketInfoSnafu, Ipv6PacketInfoSnafu,
@@ -150,8 +150,11 @@ pub(crate) fn open(request: &SocketRequest) -> Result<Opened, BindError> {
     Ok(Opened {
         socket: std::net::UdpSocket::from(fd),
         local,
-        no_fragment_v4,
-        no_fragment_v6,
+        limits: SendLimits {
+            no_fragment_v4,
+            no_fragment_v6,
+            send_buffer: None,
+        },
     })
 }
 
@@ -226,8 +229,11 @@ pub(crate) fn open_sender(bound: SocketAddr, interface: InterfaceIndex) -> io::R
     Ok(Opened {
         socket: fd.into(),
         local: address.into(),
-        no_fragment_v4: false,
-        no_fragment_v6: true,
+        limits: SendLimits {
+            no_fragment_v4: false,
+            no_fragment_v6: true,
+            send_buffer: None,
+        },
     })
 }
 

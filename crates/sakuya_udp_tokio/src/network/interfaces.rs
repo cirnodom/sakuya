@@ -13,6 +13,12 @@ use crate::{
     sys::LOOPBACK_TAKES_ITS_PREFIXES,
 };
 
+#[cfg(any(test, not(target_os = "linux")))]
+pub(crate) use self::local_address::LocalAddress;
+
+#[cfg(any(test, not(target_os = "linux")))]
+mod local_address;
+
 /// An address of an interface. The same local address can be on an interface
 /// more than once, with other prefixes or other ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

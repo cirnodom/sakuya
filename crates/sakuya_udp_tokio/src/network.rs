@@ -19,11 +19,15 @@ use std::{
 use futures_util::future::{Either, select};
 use tokio::sync::Notify;
 
+#[cfg(any(test, not(target_os = "linux")))]
+pub(crate) use self::interfaces::LocalAddress;
 pub(crate) use self::interfaces::{
     Attachment, Change, InterfaceAddress, InterfaceFacts, Interfaces, Loss, Tie, Update,
 };
 use crate::{request::InterfaceIndex, shared::lock, sys::NetworkWatch};
 
+#[cfg(test)]
+pub(crate) mod fixture;
 mod interfaces;
 
 /// What the system has reported since it was last asked.

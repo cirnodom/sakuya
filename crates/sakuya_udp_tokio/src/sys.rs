@@ -24,11 +24,33 @@ pub(crate) const RECEIVE_SIZE: usize = 1 << 16;
 pub(crate) struct Opened {
     pub(crate) socket: std::net::UdpSocket,
     pub(crate) local: SocketAddr,
+    pub(crate) limits: SendLimits,
+}
+
+/// How large the datagrams are that a socket can send in one piece.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SendLimits {
     /// IPv4 datagrams leave with DF set and the kernel's PMTU ignored.
     pub(crate) no_fragment_v4: bool,
     /// IPv6 datagrams are never fragmented locally and the kernel's PMTU is
     /// ignored.
     pub(crate) no_fragment_v6: bool,
+    /// The most bytes of one datagram the send buffer takes; `None` where it
+    /// takes one of any size.
+    pub(crate) send_buffer: Option<usize>,
+}
+
+impl SendLimits {
+    /// The most bytes of a datagram to `peer` that can be sent, whatever the
+    /// interface takes; `None` if it could not be kept from being fragmented.
+    pub(crate) fn largest_unfragmented(&self, peer: IpAddr) -> Option<usize> {
+        // What one UDP datagram carries.
+        let (no_fragment, largest) = match peer {
+            IpAddr::V4(_) => (self.no_fragment_v4, 65_507),
+            IpAddr::V6(_) => (self.no_fragment_v6, 65_527),
+        };
+        no_fragment.then(|| self.send_buffer.map_or(largest, |room| largest.min(room)))
+    }
 }
 
 /// What one receive gave: `len` bytes from `peer`, in segments of `stride`

@@ -575,7 +575,7 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         }
         let peer = entry.id.peer.ip();
         let headers = if peer.is_ipv4() { 28 } else { 48 };
-        let Some(largest) = shared.sockets.largest_unfragmented(peer) else {
+        let Some(largest) = shared.sockets.largest_unfragmented(entry) else {
             return Ok(MIN_DATAGRAM_SIZE);
         };
         // Another call has just taken in that the interface is gone, and is
