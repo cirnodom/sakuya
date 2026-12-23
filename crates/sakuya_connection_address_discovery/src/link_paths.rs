@@ -1,7 +1,8 @@
 //! What is reported on each link path: the peer's address, once, in the
 //! order of the sequence numbers.
 //!
-//! A new candidate has a PATH_CHALLENGE to send, and its report goes with it.
+//! A new candidate has a PATH_CHALLENGE to send, and its report goes in the
+//! same packet if the anti-amplification limit has room for both.
 //!
 //! The active link path always has the newest report of its logical path. The
 //! peer may receive a candidate's report on the link of the active one, as
@@ -55,7 +56,8 @@ struct LinkPathReport<L> {
 /// What a link path is to its logical path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
-    /// It is being validated. Nobody tells when a packet it sent is lost.
+    /// It is being validated. Nobody tells when the network loses a packet it
+    /// sent.
     Candidate,
     /// The logical path sends on it.
     Active,

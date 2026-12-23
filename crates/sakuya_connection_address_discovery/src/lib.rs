@@ -20,7 +20,10 @@
 //!   is about, and one that is lost is sent again there. When a logical path
 //!   stays on, or goes back to, a link path whose report is not its newest,
 //!   the address is reported again, so that the newest report the peer has of
-//!   the logical path is about the link path in use.
+//!   the logical path is about the link path in use. This holds for the link
+//!   in use only: on a link that is just being probed, somebody who sends
+//!   datagrams on from another address can leave an endpoint with that
+//!   address until the link is used or ends.
 //! - **Receiving.** The connection keeps the newest report of each link
 //!   ([`WatchObservedAddresses`]) until the link ends. An endpoint that
 //!   follows its peer to a new link may have none from then on: the peer sees

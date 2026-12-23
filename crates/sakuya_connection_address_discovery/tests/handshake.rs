@@ -454,13 +454,15 @@ fn a_candidates_report_goes_again_with_the_next_challenge() {
 
 /// Somebody sends one datagram of the client's on from another address, and
 /// what the server sends there on to the client. The address is validated,
-/// but the server does not move to it, and the client does not go on
-/// believing that it is there. A report never goes to that address without
-/// a PATH_CHALLENGE.
+/// but the server does not stay there: it moves to it only for the newest
+/// datagram, and back once the client answers from its own address. The
+/// client does not go on believing that it is there. A report never goes to
+/// that address without a PATH_CHALLENGE.
 #[test]
-fn a_candidate_that_stays_one_does_not_keep_the_client_from_its_address() {
+fn a_forged_address_does_not_keep_the_client_from_its_own() {
     for (timing, is_late) in [
         (SwitchTiming::Now, true),
+        (SwitchTiming::Now, false),
         (SwitchTiming::AfterValidation, true),
         (SwitchTiming::AfterValidation, false),
     ] {

@@ -126,6 +126,19 @@ fn a_candidate_that_becomes_active_gets_the_newest_report() {
 }
 
 #[test]
+fn a_candidate_with_the_newest_report_repeats_it_when_it_becomes_active() {
+    // The active link path has no address to report.
+    let mut link_paths = LinkPaths::default();
+    let _ = link_paths.started(PATH, 1, None, true);
+    assert_eq!(link_paths.start_reporting(), ReportsDue::Unchanged);
+    let _ = link_paths.started(PATH, 2, Some(addr(2)), false);
+    send(&mut link_paths, 2);
+    assert_eq!(due(&link_paths, 2), None);
+    assert_eq!(link_paths.activated(&PATH, Some(&2)), ReportsDue::Due);
+    assert_eq!(due(&link_paths, 2), Some((0, addr(2))));
+}
+
+#[test]
 fn going_back_to_a_link_path_reports_it_again() {
     let mut link_paths = reporting();
     let first = send(&mut link_paths, 1);
