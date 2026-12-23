@@ -30,7 +30,7 @@ use sakuya_connection::{
         send_planning::PublisherOf,
         streams::{
             StreamReaderCredential, StreamSet, StreamWaiter, StreamWriterCredential, StreamsOf,
-            locked::LockedStreamSetFamily,
+            locked::LockedStreamSetFamily, native_set::peer_reset_support::PeerResetSupport as _,
         },
     },
 };
@@ -309,6 +309,10 @@ macro_rules! native_stream_set {
                             },
                         )
                     })
+                }
+
+                fn peer_supports_reset_stream_at(&mut self) -> bool {
+                    self.with_streams(|streams, _| streams.peer_reset_support().is_some())
                 }
 
                 fn lent(streams: &mut StreamsOf<ServerChoices, Parts>) -> &mut impl StreamSet<

@@ -62,7 +62,8 @@ pub use refresh::RefreshStreamSetFromPeer;
 pub(in crate::v1) use send::supply_stream_frame;
 
 /// An established layer keeps the inputs to its stream set until a stream
-/// operation or an incoming stream or flow-control frame needs the set.
+/// operation, a question to the set or an incoming stream or flow-control
+/// frame needs the set.
 /// Handshake and congestion updates alone only revise those inputs.
 pub struct DriverStreamSet<T, P, Peer, Intent>
 where

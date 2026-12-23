@@ -28,6 +28,7 @@
 //!   the peer's support from the transport parameters. Without support,
 //!   the reset fails with
 //!   [`ResetAtError::NotSupportedByPeer`]; no RESET_STREAM_AT is sent then.
+//!   The handle of the layer tells beforehand ([`PeerResetStreamAt`]).
 //!   A client's early layer is made on the remembered parameters and takes
 //!   the server's of this handshake once they are known (RFC 9000 §7.4.1):
 //!   a server that announces the parameter only now allows the resets from
@@ -63,6 +64,7 @@ pub mod driver_declarations {
 use core::{
     future::{Future, poll_fn},
     marker::PhantomData,
+    task::{Context, Poll},
 };
 
 use bytes::{Buf, Bytes};
@@ -92,6 +94,7 @@ use sakuya_stream_v1::{
     send_buffer::{SendMarker, StreamSendBuffer},
     send_options::urgency::SendUrgency,
     stream_id_ledger::ReceivingPartFrameType,
+    waker_registration::WakerRegistration,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List0, Lookup, PartsError, Sum, Sum0};
@@ -120,12 +123,15 @@ use sakuya_connection::{
     error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     frame_source::{FrameSourcePart, PacketKind},
     send_strategy::{AnyActiveLinkPath, IntentPublisher, SendIntentPart},
+    shared::SharedConnection,
     start::PartStart,
     v1::{
         Choices, HostOf,
         application_handles::{
+            established_layer::EstablishedLayerHandle,
             layer_call::LayerLender,
             stream::{StreamWrite, StreamWriter, holder::StreamHolder},
+            stream_layer::StreamLayerLender,
         },
         close::TransportClose,
         events::SharedEvents,
@@ -137,6 +143,7 @@ use sakuya_connection::{
         streams::{
             StreamSetFrameError,
             locked::application::LockedStreamSendShare,
+            native_set::peer_reset_support::PeerResetSupport,
             owned::{OwnedStreamSet, ends::LentStreamSend},
             send::StreamIntent,
         },
@@ -367,6 +374,22 @@ pub trait ResetStreamAt {
     /// [`all_acknowledged`](sakuya_connection::v1::application_handles::stream::StreamWrite::all_acknowledged)
     /// may.
     fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_>;
+
+    /// One poll of [`reliable_acknowledged`](Self::reliable_acknowledged),
+    /// for a caller that keeps its wait beside the writer, which the future
+    /// borrows. While it is `Pending`, the waker of `cx` is registered in
+    /// `registration`: the caller keeps that until the next poll, which
+    /// replaces it, and drops it to withdraw the wait. It is empty once the
+    /// result is given.
+    ///
+    /// # Errors
+    ///
+    /// As [`reliable_acknowledged`](Self::reliable_acknowledged).
+    fn poll_reliable_acknowledged(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Self::CloseCause>>>;
 }
 
 /// [`ResetStreamAt::reset_at`] fails; `C` is this endpoint's reason for
@@ -415,6 +438,14 @@ impl<E: ResetStreamAt + ?Sized> ResetStreamAt for &mut E {
     fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
         (**self).reliable_acknowledged()
     }
+
+    fn poll_reliable_acknowledged(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<E::CloseCause>>> {
+        (**self).poll_reliable_acknowledged(registration, cx)
+    }
 }
 
 /// The writer resets through its share.
@@ -436,6 +467,14 @@ impl<E: StreamWrite + ResetStreamAt> ResetStreamAt for StreamWriter<E> {
 
     fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
         self.share.reliable_acknowledged()
+    }
+
+    fn poll_reliable_acknowledged(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<<E as ResetStreamAt>::CloseCause>>> {
+        self.share.poll_reliable_acknowledged(registration, cx)
     }
 }
 
@@ -472,6 +511,15 @@ where
         let mut registration = None;
         poll_fn(move |cx| self.poll_reliable_acknowledged(&mut registration, cx))
     }
+
+    fn poll_reliable_acknowledged(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        // the share's own method, which is no part of the trait
+        LockedStreamSendShare::poll_reliable_acknowledged(self, registration, cx)
+    }
 }
 
 /// The sending part of a stream of an owned stream set resets at a reliable
@@ -505,6 +553,55 @@ where
     fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
         let mut registration = None;
         poll_fn(move |cx| self.poll_reliable_acknowledged(&mut registration, cx))
+    }
+
+    fn poll_reliable_acknowledged(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        // the share's own method, which is no part of the trait
+        LentStreamSend::poll_reliable_acknowledged(self, registration, cx)
+    }
+}
+
+// ---- the handle of the layer ----
+
+/// Asking an established layer whether its peer takes RESET_STREAM_AT
+/// (`PeerResetStreamAt`), before any stream is reset at a reliable size: a
+/// protocol that cannot do without such resets asks before it relies on
+/// them.
+pub trait PeerResetStreamAt {
+    /// This endpoint's reason for closing, which the layer's end carries.
+    type CloseCause;
+
+    /// Whether the peer announced `reset_stream_at`, so that
+    /// [`ResetStreamAt::reset_at`] does not fail with
+    /// [`ResetAtError::NotSupportedByPeer`]. On a client's early layer it is
+    /// what the server announced on the connection the ticket is from, until
+    /// its parameters of this handshake are known: `false` may then turn to
+    /// `true`, and `true` stays (draft §3). That holds for this layer: one
+    /// that takes its place after the server rejected 0-RTT has an answer of
+    /// its own.
+    ///
+    /// # Errors
+    ///
+    /// How the layer ended, once it did.
+    fn peer_supports_reset_stream_at(&self) -> Result<bool, LayerEndedError<Self::CloseCause>>;
+}
+
+/// The layer's stream set knows, whatever the set.
+impl<S> PeerResetStreamAt for EstablishedLayerHandle<S>
+where
+    S: SharedConnection,
+    StreamLayerLender<S>:
+        LayerLender<Set: PeerResetSupport<Support = Option<PeerResetStreamAtSupport>>>,
+{
+    type CloseCause = <StreamLayerLender<S> as LayerLender>::CloseCause;
+
+    fn peer_supports_reset_stream_at(&self) -> Result<bool, LayerEndedError<Self::CloseCause>> {
+        StreamLayerLender::new(self.reach().clone())
+            .with(|set, _| set.peer_reset_support().is_some())
     }
 }
 

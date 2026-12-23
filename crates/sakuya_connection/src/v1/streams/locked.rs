@@ -165,6 +165,7 @@ use super::{
     SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
     StreamSetFrameErrorOf, StreamSnafu, StreamWaiter, StreamWaiterToken, StreamWriterCredential,
     held_part_gone,
+    native_set::peer_reset_support::PeerResetSupport,
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
         ResetStreamSummary, StopSendingSummary, StreamDataBlockedSummary, StreamIntent,
@@ -359,6 +360,15 @@ impl<Lc, K, H, Rs: StreamResets, P, E> fmt::Debug for LockedStreamSetHandle<Lc, 
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LockedStreamSetHandle")
             .finish_non_exhaustive()
+    }
+}
+
+/// Under the set's lock.
+impl<Lc, K, H, Rs: StreamResets, P, E> PeerResetSupport for LockedStreamSet<Lc, K, H, Rs, P, E> {
+    type Support = Rs::PeerSupport;
+
+    fn peer_reset_support(&self) -> Rs::PeerSupport {
+        lock(&self.shared.set).peer_reset_support
     }
 }
 

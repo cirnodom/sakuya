@@ -10,6 +10,20 @@ use nitori_driver::{
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
 
+/// A stream set that tells what the peer allows the resets of its streams
+/// (`PeerResetSupport`): a part that adds resets of its own gives the
+/// layer's handle its answer through this.
+pub trait PeerResetSupport {
+    /// What the peer allows, as the set's kind of resets has it
+    /// ([`StreamResets::PeerSupport`]).
+    type Support;
+
+    /// What the peer allows now: what its transport parameters of this
+    /// handshake say once they are known, and until then what the remembered
+    /// parameters say.
+    fn peer_reset_support(&self) -> Self::Support;
+}
+
 /// The contributions that read the peer's reset support from parameter slots `S`.
 pub struct PeerResetSupportReaders<S, R>(PhantomData<fn(&S, &mut R)>);
 

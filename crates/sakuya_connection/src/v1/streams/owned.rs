@@ -89,6 +89,7 @@ use super::{
     StreamSetFrameErrorOf, StreamSnafu, StreamWaiter, StreamWaiterToken, StreamWriterCredential,
     feedback::{self, StreamFeedbackHost},
     held_part_gone,
+    native_set::peer_reset_support::PeerResetSupport,
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
         ResetStreamSummary, StopSendingSummary, StreamDataBlockedSummary, StreamIntent,
@@ -279,6 +280,14 @@ fn found<'a, X>(
             .or_else(|| held.get_mut(&id))
             .filter(|part| part.held)
             .map(|part| &mut part.end),
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P, E> PeerResetSupport for OwnedStreamSet<Lc, K, Rs, P, E> {
+    type Support = Rs::PeerSupport;
+
+    fn peer_reset_support(&self) -> Rs::PeerSupport {
+        self.set.peer_reset_support
     }
 }
 

@@ -6,6 +6,7 @@ macro_rules! refresh_cases {
             fixture.remember(false, 0);
             fixture.establish();
             let writer = fixture.accept_peer_bidi();
+            assert!(!fixture.peer_supports_reset_stream_at());
             assert!(matches!(
                 fixture.reset_at(&writer),
                 Err(ResetAtError::NotSupportedByPeer)
@@ -16,6 +17,7 @@ macro_rules! refresh_cases {
             ));
 
             fixture.receive(true, 2, false);
+            assert!(!fixture.peer_supports_reset_stream_at());
             assert!(matches!(
                 fixture.reset_at(&writer),
                 Err(ResetAtError::NotSupportedByPeer)
@@ -26,6 +28,7 @@ macro_rules! refresh_cases {
             ));
             fixture.settle_received();
 
+            assert!(fixture.peer_supports_reset_stream_at());
             fixture.reset_at(&writer).unwrap();
             assert!(fixture.open_bidi().is_ok());
             assert!(fixture.open_bidi().is_ok());
@@ -33,6 +36,18 @@ macro_rules! refresh_cases {
                 fixture.open_bidi(),
                 Err(TryOpenStreamError::AtLimit)
             ));
+        }
+
+        /// The set of an early layer answers before the peer's parameters of
+        /// this handshake arrive.
+        #[test]
+        fn remembered_parameters_tell_the_reset_support() {
+            for remembered in [false, true] {
+                let mut fixture = Fixture::new();
+                fixture.remember(remembered, 0);
+                fixture.establish();
+                assert_eq!(fixture.peer_supports_reset_stream_at(), remembered);
+            }
         }
     };
 }

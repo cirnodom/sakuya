@@ -31,6 +31,7 @@ use sakuya_connection::{
             FlowControlParameters, StreamSet, StreamSetFacts, StreamSetFrameError, StreamWaiter,
             StreamWriterCredential,
             locked::{LockedStreamSet, LockedStreamSetConfig, LockedStreamSetHandle},
+            native_set::peer_reset_support::PeerResetSupport as _,
             send::{
                 ResetStreamSummary, StreamIntent, StreamIntentKey, StreamSetFrameSummary,
                 StreamSummary,
@@ -258,6 +259,18 @@ fn field(stream: u32) -> VarIntField<StreamId> {
     VarIntField::shortest(id(stream))
 }
 
+/// What each side of the test sets grants the other.
+fn flow() -> FlowControlParameters {
+    FlowControlParameters {
+        initial_max_data: InitialMaxData::new(v(1000)),
+        initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(100)),
+        initial_max_stream_data_bidi_remote: InitialMaxStreamDataBidiRemote::new(v(100)),
+        initial_max_stream_data_uni: InitialMaxStreamDataUni::new(v(100)),
+        initial_max_streams_bidi: InitialMaxStreamsBidi::new(count(3)),
+        initial_max_streams_uni: InitialMaxStreamsUni::new(count(3)),
+    }
+}
+
 /// The set of a client whose peer, a server, opens the streams 1, 5, 9, …
 /// (bidirectional); each side grants the other three streams of each type,
 /// 100 bytes of each stream and 1000 bytes of the connection. The peer
@@ -268,14 +281,7 @@ fn reliable_client_set(peer_allows: bool) -> ReliableSet {
 
 /// As [`reliable_client_set`], reporting to `sending`.
 fn reliable_client_set_reporting(peer_allows: bool, sending: SendingState) -> ReliableSet {
-    let flow = FlowControlParameters {
-        initial_max_data: InitialMaxData::new(v(1000)),
-        initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(100)),
-        initial_max_stream_data_bidi_remote: InitialMaxStreamDataBidiRemote::new(v(100)),
-        initial_max_stream_data_uni: InitialMaxStreamDataUni::new(v(100)),
-        initial_max_streams_bidi: InitialMaxStreamsBidi::new(count(3)),
-        initial_max_streams_uni: InitialMaxStreamsUni::new(count(3)),
-    };
+    let flow = flow();
     <ReliableSet as StreamSet<(), TestTypes, ReliableStreamResets>>::new(
         StreamSetFacts {
             role: Role::Client,
@@ -650,6 +656,19 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
         lent(&mut set).poll_all_acknowledged(&writer, &mut None, &mut context()),
         Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
     ));
+}
+
+/// The set tells what the peer allows: at first what the set was made on,
+/// then what the peer's parameters of this handshake say.
+#[test]
+fn the_set_tells_what_the_peer_allows_the_resets() {
+    assert!(reliable_client_set(true).peer_reset_support().is_some());
+
+    let mut set = reliable_client_set(false);
+    assert_eq!(set.peer_reset_support(), None);
+    let support = PeerResetStreamAtSupport::from_peer_parameter(ResetStreamAt);
+    lent(&mut set).peer_transport_parameters_known(&mut publisher(), flow(), Some(support));
+    assert_eq!(set.peer_reset_support(), Some(support));
 }
 
 /// `StreamSet::reset_with` reports `LayerEnded` rather than

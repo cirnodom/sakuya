@@ -55,12 +55,14 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_reset_stream_at::{
-    self as reset_stream_at, ResetAtError, ResetStreamAt as _, ResetStreamAtChoices,
+    self as reset_stream_at, PeerResetStreamAt as _, ResetAtError, ResetStreamAt as ResetsAt,
+    ResetStreamAtChoices,
 };
 use sakuya_stream_reset_stream_at::send::ResetAtError as SendResetAtError;
 use sakuya_stream_v1::{
-    connection::{CloseReason, LayerEnd},
+    connection::{CloseReason, LayerEnd, LayerEndedError},
     receive::read::ReadError,
+    waker_registration::WakerRegistration,
 };
 use sakuya_test_support::driving::{self, SharedStart};
 use sakuya_var_int::VarInt;
@@ -415,6 +417,88 @@ fn a_reset_at_a_reliable_size_needs_the_peers_parameter() {
     );
 }
 
+/// A layer tells before any reset whether the peer announced
+/// `reset_stream_at`.
+#[test]
+fn a_layer_tells_whether_its_peer_takes_reset_stream_at() {
+    for announced in [false, true] {
+        let clock = tls_clock();
+        let mut told = None;
+        run_announcing(announced, true, &clock, |run| {
+            let Poll::Ready(layer) = poll_now(run.client_handle.established()) else {
+                return false;
+            };
+            let layer = layer.expect("the client's handshake completed");
+            let supports = layer.peer_supports_reset_stream_at();
+            told = Some(supports.expect("the connection is open"));
+            true
+        });
+        assert_eq!(told, Some(announced));
+    }
+}
+
+/// Polls the wait for the reliable part of `writer`, kept in `registration`,
+/// for the task of `outer`.
+fn poll_reliable<W: ResetsAt>(
+    mut writer: W,
+    registration: &mut Option<WakerRegistration>,
+    outer: &Outer,
+) -> Poll<Result<VarInt, LayerEndedError<W::CloseCause>>> {
+    outer.poll(&mut std::pin::pin!(std::future::poll_fn(|cx| {
+        writer.poll_reliable_acknowledged(registration, cx)
+    })))
+}
+
+/// A writer keeps the registration of its wait from one poll to the next: it
+/// is woken once the prefix and the reset were acknowledged, and one that
+/// drops the registration is not.
+#[test]
+fn a_wait_for_the_reliable_part_is_kept_beside_the_writer() {
+    let clock = tls_clock();
+    let (kept, withdrawn, later) = (Outer::new(), Outer::new(), Outer::new());
+    let mut registration = None;
+    let mut streams = None;
+    let mut acknowledged = None;
+    run_announcing(true, true, &clock, |run| {
+        if streams.is_none()
+            && let Poll::Ready(layer) = poll_now(run.client_handle.established())
+        {
+            let layer = layer.expect("the client's handshake completed");
+            let open = || {
+                let (mut writer, reader) = layer.try_open_bi().expect("the server grants streams");
+                ready(writer.write_all_unpin(Bytes::from_static(b"0123456789"), ()))
+                    .expect("the data is written");
+                writer
+                    .reset_at(code(7), VarInt::from_u32(4))
+                    .expect("the server announced reset_stream_at");
+                (writer, reader)
+            };
+            let (mut first, mut second) = (open(), open());
+            assert!(poll_reliable(&mut first.0, &mut registration, &kept).is_pending());
+            assert!(registration.is_some());
+            let mut dropped = None;
+            assert!(poll_reliable(&mut second.0, &mut dropped, &withdrawn).is_pending());
+            drop(dropped);
+            streams = Some((first, second));
+            return false;
+        }
+        let Some((first, second)) = &mut streams else {
+            return false;
+        };
+        if acknowledged.is_none()
+            && kept.wakes() > 0
+            && let Poll::Ready(size) = poll_reliable(&mut first.0, &mut registration, &kept)
+        {
+            assert!(registration.is_none());
+            acknowledged = Some(size.expect("the connection is open"));
+        }
+        // the other stream is done as well, and its first wait heard nothing
+        acknowledged.is_some() && poll_reliable(&mut second.0, &mut None, &later).is_ready()
+    });
+    assert_eq!(acknowledged, Some(VarInt::from_u32(4)));
+    assert_eq!(withdrawn.wakes(), 0);
+}
+
 mod locked_client {
     use super::*;
     use sakuya_connection::v1::{
@@ -464,7 +548,8 @@ mod locked_client {
 
 /// When the peer did not negotiate `reset_stream_at` and the layer ends
 /// normally, every writer of a client that `$client::start` starts reports
-/// `LayerEnded` with the same close cause, and not `NotSupportedByPeer`.
+/// `LayerEnded` with the same close cause, and not `NotSupportedByPeer`, and
+/// a wait for the reliable part of a stream is woken and ends.
 macro_rules! writers_agree_on_the_layer_end {
     ($client:ident) => {
         common::events::reset();
@@ -515,6 +600,8 @@ macro_rules! writers_agree_on_the_layer_end {
         let server_outer = Outer::new();
 
         let mut writers = None;
+        let waiting = Outer::new();
+        let mut registration = None;
         let mut closed = false;
         let mut verified = false;
         for tick in 0..3000 {
@@ -540,12 +627,16 @@ macro_rules! writers_agree_on_the_layer_end {
                 && let Poll::Ready(layer) = poll_now(client_handle.established())
             {
                 let layer = layer.expect("the client's handshake completed");
-                let (first, _first_reader) =
+                let (mut first, _first_reader) =
                     layer.try_open_bi().expect("the server grants streams");
                 let (second, _second_reader) = layer
                     .try_open_bi()
                     .expect("the server grants a second stream");
-                writers = Some((first, second));
+                assert!(matches!(layer.peer_supports_reset_stream_at(), Ok(false)));
+                assert!(poll_reliable(&mut first, &mut registration, &waiting).is_pending());
+                assert!(registration.is_some());
+                assert_eq!(waiting.wakes(), 0);
+                writers = Some((layer, first, second));
             }
             if writers.is_some() && !closed {
                 closed = true;
@@ -553,18 +644,25 @@ macro_rules! writers_agree_on_the_layer_end {
                 continue;
             }
             if closed
-                && let Some((first, second)) = writers.as_mut()
+                && let Some((layer, first, second)) = writers.as_mut()
                 && matches!(
                     first.close(),
                     Err(sakuya_stream_v1::send::finish::CloseError::LayerEnded { .. })
                 )
             {
+                assert!(layer.peer_supports_reset_stream_at().is_err());
                 let first_err = first
                     .reset_at(code(7), VarInt::ZERO)
                     .expect_err("the first writer must report layer end");
                 let second_err = second
                     .reset_at(code(7), VarInt::ZERO)
                     .expect_err("the second writer must report layer end");
+                assert!(waiting.wakes() > 0, "the end of the layer wakes the wait");
+                assert!(matches!(
+                    poll_reliable(&mut *first, &mut registration, &waiting),
+                    Poll::Ready(Err(_))
+                ));
+                assert!(registration.is_none());
                 assert!(matches!(
                     poll_now(first.reliable_acknowledged()),
                     Poll::Ready(Err(_))
