@@ -21,10 +21,10 @@ use sakuya_endpoint_v1::{
 };
 use tokio::sync::mpsc;
 
-pub(super) type Tokens = AeadAddressTokens<AwsLcBackend>;
-pub(super) type Attempts<E> = mpsc::Receiver<RegisteredInput<E, Tokens>>;
+pub type Tokens = AeadAddressTokens<AwsLcBackend>;
+pub type Attempts<E> = mpsc::Receiver<RegisteredInput<E, Tokens>>;
 
-pub(super) struct Listening<E: EndpointChoices, D>
+pub struct Listening<E: EndpointChoices, D>
 where
     Tokens: AddressTokens<PeerOf<E>>,
 {
@@ -33,7 +33,7 @@ where
     pub service: D,
 }
 
-pub(super) fn listen<E, P>(
+pub fn listen<E, P>(
     config: EndpointConfig<E>,
     routing: RoutingConfig,
     tokens: Tokens,
@@ -100,7 +100,7 @@ where
     }
 }
 
-pub(super) fn client<E: EndpointChoices<Unmatched = QueuedReceiver<E>>>(
+pub fn client<E: EndpointChoices<Unmatched = QueuedReceiver<E>>>(
     config: EndpointConfig<E>,
 ) -> Endpoint<E> {
     // Connect-only bindings never advertise a server version. In particular

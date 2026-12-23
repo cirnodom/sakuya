@@ -145,7 +145,7 @@ use tokio::{
     task::JoinSet,
 };
 
-#[path = "version_negotiation_loopback/host.rs"]
+#[path = "common/vn/host.rs"]
 mod host;
 
 /// How long any step may take.
