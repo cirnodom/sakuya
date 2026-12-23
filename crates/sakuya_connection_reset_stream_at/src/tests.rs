@@ -5,7 +5,9 @@ use sakuya_wire_v1::parameters::codec::ReadParametersError;
 use sakuya_wire_v1::{role::Role, transport_parameters::codec::read_transport_parameters};
 
 use super::*;
-use sakuya_connection::{error::TransportParameterValueErrorsOf, v1};
+use sakuya_connection::{
+    error::TransportParameterValueErrorsOf, protocol::StreamResetsOfParts, v1,
+};
 
 /// Compiles only when `A` and `B` are the same type.
 fn same_type<A, B>()

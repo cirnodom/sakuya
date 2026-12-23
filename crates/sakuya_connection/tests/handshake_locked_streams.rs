@@ -1,4 +1,5 @@
-//! Stream exchanges and detached handles over the locked stream set.
+//! Stream exchanges and the waits to open and accept over the locked stream
+//! set.
 #![recursion_limit = "512"]
 
 use common::{TestClock, TestLink, TestReceiver};
@@ -17,6 +18,10 @@ use sakuya_test_support::common;
 mod fixtures;
 use fixtures::{ClientEngine, ServerEngine};
 
+#[path = "handshake/driver_panic.rs"]
+mod driver_panic;
+#[path = "handshake/layer_call.rs"]
+mod layer_call;
 #[path = "handshake/locked_streams.rs"]
 mod locked_streams;
 #[allow(
@@ -25,6 +30,8 @@ mod locked_streams;
 )]
 #[path = "handshake/loopback.rs"]
 mod loopback;
+#[path = "handshake/open_waiters.rs"]
+mod open_waiters;
 #[path = "handshake/stream_io.rs"]
 mod stream_io;
 

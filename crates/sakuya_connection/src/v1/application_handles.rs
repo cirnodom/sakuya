@@ -1,10 +1,11 @@
 //! The handles of a connection of version 1 in the application's hands:
 //! the connection handle ([`connection`]), the handle of an established
 //! layer ([`established_layer`]), the stream writers and readers
-//! ([`stream`]), the capabilities of a stream's parts through the shared
-//! connection ([`shared_stream`]), and the credential a capability holds
-//! ([`credential`]); the two entries through which they borrow the
-//! connection ([`entry`]).
+//! ([`stream`]), what a stream set gives the application of its streams
+//! ([`stream_layer`]) and the calls that run on a layer ([`layer_call`]), what
+//! they borrow of it ([`shared_stream`]), and the credential a capability of
+//! another component holds ([`credential`]); the two entries through which
+//! they borrow the connection ([`entry`]).
 //!
 //! The connection handle and the handles of the established layers hold
 //! the connection in the wrapper the host chose
@@ -14,20 +15,17 @@
 //! follows the record of why the connection closed and learns from the
 //! handshake and the stream set what happened; an established
 //! layer's handle is lent its layer while it is there, and opens and
-//! accepts the streams of that one layer. A stream writer or reader holds
-//! the capability of its part and the pointer to its credential: through
-//! the shared connection, lent the layer for each operation, or apart from
-//! it, with what the stream set gave; it ends with the layer, and the
-//! stream set hears that the last holder let go once the credential comes
-//! back.
+//! accepts the streams of that one layer. The stream set says what a stream
+//! writer or reader is: one that keeps the entry to the layer and is lent it
+//! for each operation, or one that stands alone, with the part of the stream
+//! itself; it ends with the layer, and the stream set hears once the last
+//! holder let go ([`stream::holder`]).
 //!
 //! What each handle can do is a trait ([`capabilities::CloseConnection`],
 //! [`capabilities::AwaitHandshake`], [`capabilities::TakeEstablishedLayers`],
 //! [`capabilities::AwaitLayerEnd`], [`established_layer::OpenStreams`],
 //! [`established_layer::AcceptStreams`], [`stream::StreamWrite`],
-//! [`stream::StopStream`]), implemented on the handle, with where the
-//! components it uses are and the place of the intent it publishes
-//! inferred where it is called; the [prelude](crate::prelude) brings them
+//! [`stream::StopStream`]), implemented on the handle; the [prelude](crate::prelude) brings them
 //! in. The bytes of a stream are read and written through nitori_io's
 //! `Read`, `ReadChunk` and `Write`.
 

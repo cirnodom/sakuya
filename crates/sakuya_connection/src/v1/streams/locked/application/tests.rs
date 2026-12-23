@@ -33,6 +33,7 @@ use sakuya_wire_v1::{
 use super::super::tests::{TestPublisher, TestTypes, lent, publisher, share_lender::ShareLender};
 use super::*;
 use crate::v1::application_handles::{
+    established_layer::{LayerSelection, TryOpenStreamError},
     layer_call::{LayerCall, LayerLender},
     stream_layer::ApplicationStreams,
 };
@@ -44,7 +45,7 @@ use crate::{
     send_strategy::{IntentTicketResize, IntentTicketWithdraw, MinimumLengths},
     v1::streams::{
         FlowControlParameters, StreamSet, StreamSetFacts,
-        locked::{LockedStreamSet, LockedStreamSetConfig},
+        locked::{LockedStreamSet, LockedStreamSetConfig, LockedStreamSetHandle},
         send::{StreamIntentKey, StreamSetFrameSummary, StreamSummary},
     },
 };

@@ -1,7 +1,5 @@
 use std::{
-    future::Future,
     num::NonZeroUsize,
-    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -18,7 +16,6 @@ use sakuya_connection::{
     kind::{LinkPath, LogicalPath},
     prelude::*,
     share::SoleLogicalPath,
-    v1::application_handles::established_layer::TryOpenStreamError,
 };
 
 use super::{
@@ -201,11 +198,9 @@ fn a_stream_intent_the_strategy_ends_is_published_again_and_its_data_arrives() {
     assert_eq!(read, b"hello");
 }
 
-/// The same exchange as on a stream through the shared connection, on one
-/// with independent shares: the layer's handle opens and accepts it with
-/// the detached methods.
+/// The client's reader is shared, and a copy of it reads the answer.
 #[test]
-fn a_client_and_a_server_exchange_a_request_and_its_answer_on_a_detached_stream() {
+fn a_client_and_a_server_exchange_a_request_and_its_answer_with_a_shared_reader() {
     let mut client_stream = None;
     let mut server_layer = None;
     let mut server_stream = None;
@@ -216,9 +211,7 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_a_detached_stream(
         if client_stream.is_none()
             && let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established())
         {
-            let (mut writer, reader) = layer
-                .try_open_bi_detached()
-                .expect("the server grants streams");
+            let (mut writer, reader) = layer.try_open_bi().expect("the server grants streams");
             ready(writer.write_all_unpin(Bytes::from_static(b"ping"), ())).expect("written");
             writer.close().expect("the request ends");
             client_stream = Some((writer, IntoShared::<SyncShare>::into_shared(reader)));
@@ -230,7 +223,7 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_a_detached_stream(
         }
         if server_stream.is_none()
             && let Some(layer) = &server_layer
-            && let Poll::Ready(stream) = poll_now(layer.accept_bi_detached())
+            && let Poll::Ready(stream) = poll_now(layer.accept_bi())
         {
             server_stream = Some(stream.expect("the client's stream is accepted"));
         }
@@ -266,48 +259,6 @@ impl Wake for CountingWake {
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.fetch_add(1, Ordering::Relaxed);
     }
-}
-
-#[test]
-fn dropping_open_bi_detached_future_releases_its_waker_before_limit_grows() {
-    let mut tested = false;
-    handshake(Options::default(), |run| {
-        if !tested && let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) {
-            let mut opened = Vec::new();
-            loop {
-                match layer.try_open_bi_detached() {
-                    Ok(stream) => opened.push(stream),
-                    Err(TryOpenStreamError::AtLimit) => break,
-                    Err(err) => panic!("unexpected open error: {err:?}"),
-                }
-            }
-
-            let wakes: Vec<Arc<CountingWake>> = (0..4).map(|_| Arc::default()).collect();
-            let mut pending = Vec::new();
-            for wake in &wakes {
-                let waker = Waker::from(Arc::clone(wake));
-                let mut fut = Box::pin(layer.open_bi_detached());
-                let mut cx = Context::from_waker(&waker);
-                assert!(Pin::as_mut(&mut fut).poll(&mut cx).is_pending());
-                drop(waker);
-                assert_eq!(Arc::strong_count(wake), 2);
-                pending.push(fut);
-            }
-
-            drop(pending);
-            for (idx, wake) in wakes.iter().enumerate() {
-                assert_eq!(
-                    Arc::strong_count(wake),
-                    1,
-                    "open_bi_detached waker {idx} was retained after future drop"
-                );
-            }
-            drop(opened);
-            tested = true;
-        }
-        tested
-    });
-    assert!(tested, "established layer was reached");
 }
 
 #[test]
@@ -357,7 +308,7 @@ fn switching_back_to_an_active_link_path_does_not_revive_its_ping() {
 }
 
 #[test]
-fn cancelling_a_detached_accept_leaves_the_shared_accept_registered() {
+fn cancelling_one_accept_leaves_the_other_registered() {
     let mut tested = false;
     handshake(Options::default(), |run| {
         let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) else {
@@ -366,72 +317,16 @@ fn cancelling_a_detached_accept_leaves_the_shared_accept_registered() {
         let wake = Arc::new(CountingWake::default());
         let waker = Waker::from(wake.clone());
         let mut cx = Context::from_waker(&waker);
-        let mut shared = Box::pin(layer.accept_uni());
-        let mut detached = Box::pin(layer.accept_uni_detached_owned());
-        assert!(shared.as_mut().poll(&mut cx).is_pending());
-        assert!(detached.as_mut().poll(&mut cx).is_pending());
-        drop(detached);
+        let mut kept = Box::pin(layer.accept_uni());
+        let mut cancelled = Box::pin(layer.accept_uni());
+        assert!(kept.as_mut().poll(&mut cx).is_pending());
+        assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+        drop(cancelled);
         assert_eq!(Arc::strong_count(&wake), 3);
-        drop(shared);
+        drop(kept);
         assert_eq!(Arc::strong_count(&wake), 2);
         tested = true;
         true
     });
     assert!(tested);
-}
-
-/// An accept of a stream with independent shares that was woken for one and
-/// is dropped before it took it wakes the next one that waits.
-#[test]
-fn a_woken_detached_accept_that_is_dropped_wakes_the_next() {
-    let mut waits = None;
-    let mut opened = None;
-    let mut tested = false;
-    handshake(Options::default(), |run| {
-        let Some((first, second)) = &mut waits else {
-            if let Poll::Ready(layer) = run.server_established() {
-                let wait = || {
-                    let wakes = Arc::new(CountingWake::default());
-                    let mut accept = Box::pin(layer.accept_bi_detached_owned());
-                    let waker = Waker::from(Arc::clone(&wakes));
-                    let polled = accept.as_mut().poll(&mut Context::from_waker(&waker));
-                    assert!(polled.is_pending(), "the client opened no stream");
-                    (wakes, Some(accept))
-                };
-                waits = Some((wait(), wait()));
-            }
-            return false;
-        };
-        if opened.is_none()
-            && let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established())
-        {
-            let (mut writer, reader) = layer
-                .try_open_bi_detached()
-                .expect("the server grants streams");
-            ready(writer.write_all_unpin(Bytes::from_static(b"ping"), ())).expect("written");
-            opened = Some((writer, reader));
-        }
-        if first.0.0.load(Ordering::Relaxed) == 0 {
-            return false;
-        }
-        assert_eq!(
-            second.0.0.load(Ordering::Relaxed),
-            0,
-            "one stream wakes one"
-        );
-        drop(first.1.take());
-        assert_eq!(
-            second.0.0.load(Ordering::Relaxed),
-            1,
-            "it takes the place of the first"
-        );
-        let accept = second.1.as_mut().expect("it still waits");
-        let polled = accept
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()));
-        assert!(matches!(polled, Poll::Ready(Ok(_))), "the stream is there");
-        tested = true;
-        true
-    });
-    assert!(tested, "the client's stream woke the first");
 }

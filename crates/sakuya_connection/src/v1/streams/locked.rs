@@ -1240,7 +1240,7 @@ where
     }
 
     fn cancel_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker> {
-        self.shared.cancel_wait_unwoken(wait)
+        self.shared.cancel_wait(wait)
     }
 
     fn poll_accept_held(

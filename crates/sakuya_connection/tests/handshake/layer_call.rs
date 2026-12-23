@@ -1,27 +1,10 @@
-//! The operations of a stream set run as calls over a real connection.
+//! Opening and accepting over a real connection, whatever its stream set.
 
 use std::{num::NonZeroUsize, task::Poll};
 
 use bytes::Bytes;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
-use sakuya_connection::{
-    connection_driver::ConnectionComposition,
-    prelude::*,
-    shared::SharedConnection,
-    v1::{
-        SendParametersOf, StreamSetFamilyOf,
-        application_handles::{
-            connection::LayerSelectionOf,
-            established_layer::{EstablishedLayerHandle, LayerSelection},
-            layer_call::{LayerCall, LayerLender},
-            shared_stream::StreamAccess,
-            stream_layer::{ApplicationStreams, StreamLayerLender},
-        },
-        send::SendTypes,
-        send_planning::{ComponentPublishing, HostSendStrategyTypes, PublisherOf},
-        streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
-    },
-};
+use sakuya_connection::prelude::*;
 use sakuya_stream_v1::receive::read::ReadError;
 use sakuya_wire_v1::stream_count::StreamCount;
 
@@ -30,35 +13,10 @@ use super::{
     loopback::{Options, handshake},
 };
 
-type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
-type SetOf<S> = StreamsOf<ChoicesOf<S>, ProtocolOf<S>>;
-type PlaceOf<S> = <ProtocolOf<S> as StreamSetPositions>::Intent;
-type RoleOf<S> = <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role;
-type AcceptUniOf<S> = LayerCall<
-    StreamLayerLender<S>,
-    <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::AcceptUni,
->;
-
-/// Accept a unidirectional stream on `layer`, whatever the composition and
-/// its stream set.
-fn accept_uni<S>(layer: &EstablishedLayerHandle<S>) -> AcceptUniOf<S>
-where
-    S: SharedConnection<Composition: StreamAccess>,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
-        >,
-    SetOf<S>: ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>> + 'static,
-    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
-    StreamLayerLender<S>: LayerLender<Set = SetOf<S>>,
-{
-    LayerCall::new(
-        StreamLayerLender::new(layer.reach().clone()),
-        <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::accept_uni(),
-    )
+/// Accept a unidirectional stream on `layer`, as an application does that
+/// knows neither the composition nor its stream set.
+fn accept_uni<L: AcceptStreams>(layer: &L) -> L::AcceptUni {
+    layer.accept_uni()
 }
 
 /// The future may be stored and given away.
@@ -67,7 +25,7 @@ fn is_static<F: Future + 'static>(future: F) -> F {
 }
 
 #[test]
-fn a_call_accepts_a_stream_of_the_peer_and_its_reader_reads_it() {
+fn a_stored_accept_takes_a_stream_of_the_peer_and_its_reader_reads_it() {
     let mut client_writer = None;
     let mut accept = None;
     let mut reader = None;

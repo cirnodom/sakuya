@@ -78,7 +78,7 @@ impl Layer {
     }
 
     /// The next bidirectional stream the peer opened, on the side `Ro`.
-    fn accepted_bi<Ro>(&self) -> (Writer, Reader<Ro>) {
+    fn accepted_bi<Ro: 'static>(&self) -> (Writer, Reader<Ro>) {
         let mut accept = self.call(<TestSet as ApplicationStreams<Self, Place, Ro>>::accept_bi());
         let Poll::Ready(Ok(ends)) = poll(&mut accept, Waker::noop()) else {
             panic!("the peer opened a stream");

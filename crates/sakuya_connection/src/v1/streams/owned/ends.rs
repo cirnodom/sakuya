@@ -37,6 +37,8 @@ type BothEnds<A, Ij, Ro> = (
 /// and gives the set's tickets for them.
 impl<A, Lc, K, Rs, P, E, Ij, Ro> ApplicationStreams<A, Ij, Ro> for OwnedStreamSet<Lc, K, Rs, P, E>
 where
+    Ij: 'static,
+    Ro: 'static,
     A: LayerLender<Set = Self, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
     Rs: StreamResets,

@@ -37,7 +37,7 @@
 //!   FRAME_ENCODING_ERROR before the stream it names is looked for: for
 //!   this connection it is a frame of a type it does not know (RFC 9000
 //!   §12.4). Otherwise the stream set takes it as the reset kind's frame
-//!   ([`StreamSet::on_reset_frame`]). A
+//!   ([`StreamSet::on_reset_frame`](sakuya_connection::v1::streams::StreamSet::on_reset_frame)). A
 //!   reset that changes the error code of an earlier one of the stream,
 //!   RESET_STREAM as well as RESET_STREAM_AT, closes the connection with
 //!   STREAM_STATE_ERROR (§5.2).
@@ -67,9 +67,7 @@ use core::{
 
 use bytes::{Buf, Bytes};
 use nitori_bytes::SplitTo;
-use sakuya_connection::protocol::{
-    OnResetStreamErrorOf, Protocol, ProtocolStep, StreamResetsOf, StreamResetsOfParts,
-};
+use sakuya_connection::protocol::{OnResetStreamErrorOf, Protocol, ProtocolStep, StreamResetsOf};
 use sakuya_stream_reset_stream_at::{
     receive::{OnResetStreamError, RemoteResetAt},
     send::{self, LocalResetAt, PeerResetStreamAtSupport},
@@ -117,21 +115,16 @@ use sakuya_wire_v1::{
 };
 use snafu::{Snafu, ensure};
 
-use sakuya_connection::v1::SendParametersOf;
 use sakuya_connection::{
-    connection_driver::ConnectionComposition,
     dispatch::FrameFieldsErrorPart,
     error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     frame_source::{FrameSourcePart, PacketKind},
     send_strategy::{AnyActiveLinkPath, IntentPublisher, SendIntentPart},
-    shared::SharedConnection,
     start::PartStart,
     v1::{
-        Choices, CloseCauseOf, HostOf, StreamSetFamilyOf,
+        Choices, HostOf,
         application_handles::{
-            credential::CredentialPointer,
             layer_call::LayerLender,
-            shared_stream::{SharedStreamSend, StreamAccess},
             stream::{StreamWrite, StreamWriter, holder::StreamHolder},
         },
         close::TransportClose,
@@ -140,15 +133,10 @@ use sakuya_connection::{
             AcceptedZeroRttParametersPart, LocalTransportParameters, PartSlots,
             ResumedParametersPolicy, UseConfiguredParameters,
         },
-        send::SendTypes,
-        send_planning::{
-            ComponentPublishing, HostSendStrategyTypes, StrategyPublisherFor,
-            StrategyPublisherForTicket,
-        },
+        send_planning::StrategyPublisherForTicket,
         streams::{
-            StreamSet, StreamSetFrameError, StreamWriterCredential, StreamsOf,
+            StreamSetFrameError,
             locked::application::LockedStreamSendShare,
-            native_set::StreamSetPositions,
             owned::{OwnedStreamSet, ends::LentStreamSend},
             send::StreamIntent,
         },
@@ -508,62 +496,6 @@ where
 
     type ReliableAcknowledged<'a>
         = impl Future<Output = Result<VarInt, LayerEndedError<Lc>>> + 'a
-    where
-        Self: 'a;
-
-    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
-        let mut registration = None;
-        poll_fn(move |cx| self.poll_reliable_acknowledged(&mut registration, cx))
-    }
-}
-
-type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
-
-/// A writer through the shared connection resets at a reliable size
-/// through the stream set, whatever it is ([`SharedStreamSend::reset_with`]).
-impl<S, C, I> ResetStreamAt for SharedStreamSend<S, I, C>
-where
-    S: SharedConnection<Composition: StreamAccess>,
-    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
-    StreamResetsOfParts<ProtocolOf<S>>: StreamResets<
-            ResetRequest = ResetStreamAtRequest,
-            ResetRequestError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>> = ResetAtError<
-                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-            >,
-        >,
-    I: 'static,
-    C: CredentialPointer<StreamWriterCredential>,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
-        >,
-    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
-            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamResetsOfParts<ProtocolOf<S>>,
-            SendParameters = SendParametersOf<ChoicesOf<S>>,
-        >,
-    sakuya_connection::v1::send_planning::PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
-        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
-{
-    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
-
-    fn reset_at(
-        &mut self,
-        code: ApplicationErrorCode,
-        reliable_size: VarInt,
-    ) -> Result<(), ResetAtError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> {
-        self.reset_with(ResetStreamAtRequest {
-            code,
-            reliable_size,
-        })
-    }
-
-    type ReliableAcknowledged<'a>
-        = impl Future<Output = Result<VarInt, LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>>
-        + 'a
     where
         Self: 'a;
 

@@ -369,6 +369,55 @@ fn with_native_drivers_with_engines(
         &Outer,
     ),
 ) {
+    let mut drivers = native_drivers(server_first_flight, client_tls, server_tls, idle_timeouts);
+    body(
+        &mut drivers.client,
+        &drivers.client_outer,
+        &drivers.client_routing,
+        &drivers.client_link,
+        &mut drivers.server,
+        &drivers.server_routing,
+        &drivers.server_link,
+        &drivers.server_outer,
+    );
+}
+
+/// The two drivers of the fixture and what drives each.
+struct NativeDrivers {
+    client: sakuya_test_support::driving::Direct<ClientDriver>,
+    client_outer: Outer,
+    client_routing: Routing,
+    client_link: TestLinkId,
+    server: sakuya_test_support::driving::Direct<ServerDriver>,
+    server_routing: Routing,
+    server_link: TestLinkId,
+    server_outer: Outer,
+}
+
+impl NativeDrivers {
+    /// Poll both sides until their handshakes complete.
+    fn run_handshake(&mut self) {
+        run_native_handshake(
+            &mut self.client,
+            &self.client_outer,
+            &self.client_routing,
+            &self.client_link,
+            &mut self.server,
+            &self.server_routing,
+            &self.server_link,
+            &self.server_outer,
+        );
+    }
+}
+
+/// The drivers [`with_native_drivers_with_engines`] lends, for a test that
+/// shares them with handles.
+fn native_drivers(
+    server_first_flight: ServerFirstFlight,
+    client_tls: ClientEngine,
+    server_tls: ServerEngine,
+    idle_timeouts: Option<[u32; 2]>,
+) -> NativeDrivers {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
@@ -454,7 +503,7 @@ fn with_native_drivers_with_engines(
         matches!(server_start.open.first_message, FirstMessage::Read(_)),
         matches!(server_first_flight, ServerFirstFlight::Read),
     );
-    let mut server = sakuya_test_support::driving::Direct::new(
+    let server = sakuya_test_support::driving::Direct::new(
         ConnectionDriver::<ServerDriver>::start(
             TestClock,
             list![server_start],
@@ -466,16 +515,16 @@ fn with_native_drivers_with_engines(
     );
 
     let server_outer = Outer::new();
-    body(
-        &mut client,
-        &client_outer,
-        &client_routing,
-        &client_link,
-        &mut server,
-        &server_routing,
-        &server_link,
-        &server_outer,
-    );
+    NativeDrivers {
+        client,
+        client_outer,
+        client_routing,
+        client_link,
+        server,
+        server_routing,
+        server_link,
+        server_outer,
+    }
 }
 
 /// Poll both sides until their handshakes complete.

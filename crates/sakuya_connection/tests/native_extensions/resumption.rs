@@ -1,9 +1,10 @@
 //! Resume with a real ticket, including when an accepting server's parameters
 //! fall below the client's remembered DATAGRAM limit.
 
-use std::{cell::RefCell, marker::PhantomData, rc::Rc, sync::Arc, task::Poll};
+use std::{cell::RefCell, marker::PhantomData, rc::Rc, task::Poll};
 
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+use nitori_sync::{IntoShared, SyncShare};
 use sakuya_connection::connection_driver::ConnectionDriver;
 use sakuya_connection::shared::SharedConnection;
 use sakuya_connection::v1::{
@@ -12,7 +13,6 @@ use sakuya_connection::v1::{
         established_layer::{AcceptStreams, OpenStreams},
         stream::StreamWrite,
     },
-    streams::StreamReaderCredential,
 };
 
 use kasen_handshake::{
@@ -237,7 +237,7 @@ fn shared_zero_rtt_reader_clones_agree_after_the_layer_ends() {
         panic!("the server accepted the client's 0-RTT stream");
     };
 
-    let mut observed_reader = reader.into_shared::<Arc<StreamReaderCredential>>();
+    let mut observed_reader = IntoShared::<SyncShare>::into_shared(reader);
     let untouched_clone = observed_reader.clone();
 
     let mut received = Vec::new();

@@ -1,18 +1,14 @@
 //! The application's side of [`LockedStreamSet`](super::LockedStreamSet):
 //! the shares of a stream's parts its writers and readers hold apart from
 //! the connection ([`LockedStreamSendShare`], [`LockedStreamReceiveShare`]),
-//! what an operation on a part reaches, and opening and accepting streams
-//! with shares on the handle of its established layer.
+//! what an operation on a part reaches, and the operations that open and
+//! accept streams with them ([`operations`]).
 //!
 //! A share holds the part of the stream it is of and the set's shared
 //! state, where the handle of the strategy's intake the set publishes
-//! through is; for an operation of a capability through the shared
-//! connection ([`SharedStreamSend`], [`SharedStreamReceive`]), the set
-//! finds the two itself, the part by the stream's ID
-//! ([`StreamSet::poll_write`] and the others).
-//!
-//! [`SharedStreamSend`]: crate::v1::application_handles::shared_stream::SharedStreamSend
-//! [`SharedStreamReceive`]: crate::v1::application_handles::shared_stream::SharedStreamReceive
+//! through is; for an operation that names a stream by its ID, the set finds
+//! the two itself ([`StreamSet::poll_write`](crate::v1::streams::StreamSet::poll_write)
+//! and the others).
 //! Both reach the part the same way (`SendingAccess`, `ReceivingAccess`),
 //! and every operation is written once for both.
 //! Every operation changes the part under its
@@ -59,7 +55,6 @@
 //! part keeps only its last result — a reader returns the same end or
 //! error again, a writer reports that the stream was closed or reset.
 
-use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use alloc::sync::Arc;
 use core::{
     future::{Future, poll_fn, ready},
@@ -90,49 +85,21 @@ use sakuya_wire_v1::{
 };
 
 use super::{
-    LockedStreamEnd, LockedStreamSetHandle, MutexGuard, ReceivingPart, SendingPart, SetStateOf,
-    StreamSetShare, lock,
+    LockedStreamEnd, MutexGuard, ReceivingPart, SendingPart, SetStateOf, StreamSetShare, lock,
 };
 use crate::v1::streams::set_state::{
     ChunkOf, ConnectionReceive, ReadErrorOf, ReceivingEnd, SendingEnd, WriteLimitReasonOf,
     WriterWakes, new_receiving_end, new_sending_end, read_block, read_count,
 };
-use nitori_driver::{
-    driver::Lend,
-    need::Mut,
-    nitori_hetero::{list, list_pat},
-};
-
 use crate::{
-    SAKUYA_AUTH,
-    connection_driver::ConnectionComposition,
-    kind,
     send_strategy::IntentPublisher,
-    shared::SharedConnection,
     v1::{
-        CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
-        application_handles::{
-            connection::LayerSelectionOf,
-            entry::LayerLoan,
-            established_layer::{
-                AcceptDetachedStreams, EstablishedLayerHandle, LayerSelection, OpenDetachedStreams,
-                TryOpenStreamError,
-            },
-            shared_stream::StreamAccess,
-            stream::{
-                AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamWrite,
-                StreamWriter,
-                holder::{Exclusive, StreamHolder},
-            },
+        application_handles::stream::{
+            AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamWrite, StreamWriter,
+            holder::{Exclusive, StreamHolder},
         },
         events::{EventInitiator, NoEvents, SharedEvents},
-        send::SendTypes,
-        send_planning::{ComponentPublishing, HostSendStrategyTypes, PublisherOf},
-        streams::{
-            StreamSet, StreamWaiter, StreamWaiterToken, StreamsOf,
-            native_set::{DriverStreamSetOf, StreamSetPositions},
-            send::StreamIntent,
-        },
+        streams::{StreamWaiter, StreamWaiterToken, send::StreamIntent},
     },
 };
 use sakuya_stream_v1::connection_send_credit::{
@@ -1200,21 +1167,13 @@ where
 impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
     /// The wait `wait` names is given up; the waker of the task to be woken
     /// in its place, if there is one, once no lock is held.
-    pub(super) fn cancel_wait_unwoken(&self, wait: StreamWaiterToken) -> Option<Waker> {
+    pub(super) fn cancel_wait(&self, wait: StreamWaiterToken) -> Option<Waker> {
         if self.panic_end().is_some() {
             return None;
         }
         let cancelled = lock(&self.set).cancel_wait(wait);
         drop(cancelled.removed);
         cancelled.next
-    }
-
-    /// The wait `wait` names is given up, and the task to be woken in its
-    /// place is woken.
-    pub(super) fn cancel_wait(&self, wait: StreamWaiterToken) {
-        if let Some(next) = self.cancel_wait_unwoken(wait) {
-            next.wake();
-        }
     }
 }
 
@@ -1252,11 +1211,6 @@ where
     (writer, reader)
 }
 
-/// The share of a stream's receiving part an established layer of the
-/// locked set gives, on the side of the layer's selection `A`.
-type ReceiveShareOf<Lc, K, Rs, P, H, E, A> =
-    LockedStreamReceiveShare<Lc, K, Rs, P, H, <A as LayerSelection>::Role, E>;
-
 /// Opening needs both parts of a bidirectional stream and the sending part
 /// of a unidirectional one; the set makes them so.
 fn expect_part<X>(part: Option<X>) -> X {
@@ -1271,510 +1225,3 @@ type WriterOf<Lc, K, Rs, P, H, E> = StreamWriter<LockedStreamSendShare<Lc, K, Rs
 
 /// A reader of the locked set, publishing through `H`, of the side `Ro`.
 type ReaderOf<Lc, K, Rs, P, H, Ro, E> = LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>;
-
-/// Open a bidirectional stream on the set `shared` now, publishing through
-/// a clone of its intake; at the limit, have `waiter` wait, if one is given.
-#[allow(clippy::type_complexity)] // a writer and a reader
-fn open_bi_now<Lc, K, Rs, P, H, Ro, E>(
-    shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    waiter: Option<StreamWaiter<'_>>,
-) -> Result<
-    (
-        WriterOf<Lc, K, Rs, P, H, E>,
-        ReaderOf<Lc, K, Rs, P, H, Ro, E>,
-    ),
-    OpenRefused<Lc>,
->
-where
-    Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    E: SharedEvents,
-{
-    let (id, parts) = shared.open_local(
-        Directionality::Bidirectional,
-        &mut shared.intake.clone(),
-        waiter,
-        false,
-    )?;
-    let (writer, reader) = handles(shared, id, parts);
-    Ok((expect_part(writer), expect_part(reader)))
-}
-
-/// Open a unidirectional stream on the set `shared` now, as
-/// [`open_bi_now`] does.
-#[allow(clippy::type_complexity)] // a writer or reader of seven type parameters
-fn open_uni_now<Lc, K, Rs, P, H, Ro, E>(
-    shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    waiter: Option<StreamWaiter<'_>>,
-) -> Result<WriterOf<Lc, K, Rs, P, H, E>, OpenRefused<Lc>>
-where
-    Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    E: SharedEvents,
-{
-    let (id, parts) = shared.open_local(
-        Directionality::Unidirectional,
-        &mut shared.intake.clone(),
-        waiter,
-        false,
-    )?;
-    let (writer, _) = handles::<_, _, _, _, _, Ro, _>(shared, id, parts);
-    Ok(expect_part(writer))
-}
-
-/// The next bidirectional stream the peer opened on the set `shared`;
-/// `Pending` with `waiter` waiting while none is there.
-#[allow(clippy::type_complexity)] // a writer and a reader
-fn poll_accept_bi<Lc, K, Rs, P, H, Ro, E>(
-    shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    waiter: StreamWaiter<'_>,
-) -> Poll<
-    Result<
-        (
-            WriterOf<Lc, K, Rs, P, H, E>,
-            ReaderOf<Lc, K, Rs, P, H, Ro, E>,
-        ),
-        LayerEndedError<Lc>,
-    >,
->
-where
-    Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    E: SharedEvents,
-{
-    shared
-        .poll_accept(Directionality::Bidirectional, waiter, false)
-        .map(|accepted| match accepted {
-            Ok((id, parts)) => {
-                let (writer, reader) = handles(shared, id, parts);
-                Ok((expect_part(writer), expect_part(reader)))
-            }
-            Err(end) => Err(LayerEndedError::new(end)),
-        })
-}
-
-/// The next unidirectional stream the peer opened on the set `shared`, as
-/// [`poll_accept_bi`] gives it.
-#[allow(clippy::type_complexity)] // a writer or reader of seven type parameters
-fn poll_accept_uni<Lc, K, Rs, P, H, Ro, E>(
-    shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    waiter: StreamWaiter<'_>,
-) -> Poll<Result<ReaderOf<Lc, K, Rs, P, H, Ro, E>, LayerEndedError<Lc>>>
-where
-    Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    E: SharedEvents,
-{
-    shared
-        .poll_accept(Directionality::Unidirectional, waiter, false)
-        .map(|accepted| match accepted {
-            Ok((id, parts)) => {
-                let (_, reader) = handles(shared, id, parts);
-                Ok(expect_part(reader))
-            }
-            Err(end) => Err(LayerEndedError::new(end)),
-        })
-}
-
-/// What a wait to open gives for one try: at the limit it waits.
-fn waited<X, Lc>(opened: Result<X, OpenRefused<Lc>>) -> Poll<Result<X, LayerEndedError<Lc>>> {
-    match opened {
-        Ok(opened) => Poll::Ready(Ok(opened)),
-        Err(OpenRefused::AtLimit) => Poll::Pending,
-        Err(OpenRefused::Ended(end)) => Poll::Ready(Err(LayerEndedError::new(end))),
-    }
-}
-
-/// What a try to open gives.
-fn tried<X, Lc>(opened: Result<X, OpenRefused<Lc>>) -> Result<X, TryOpenStreamError<Lc>> {
-    opened.map_err(|refused| match refused {
-        OpenRefused::AtLimit => TryOpenStreamError::AtLimit,
-        OpenRefused::Ended(end) => LayerEndedError::new(end).into(),
-    })
-}
-
-/// What opening and accepting with independent shares borrow of the
-/// established layer: the stream set, whose handle has the set's shared
-/// state.
-#[doc(hidden)]
-pub type DetachedSetNeeds<T, L> = nitori_driver::nitori_hetero::List![Mut<DriverStreamSetOf<T, L>>];
-
-type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
-
-/// The handle of the established layer `S` whose stream set is the locked one:
-/// `K`, `Rs`, `P` and `E` are its parameters, as its handle names them.
-impl<S> EstablishedLayerHandle<S>
-where
-    S: SharedConnection<Composition: StreamAccess>,
-    <S::Composition as ConnectionComposition>::Driver: Lend<
-            kind::Established<ChoicesOf<S>, ProtocolOf<S>>,
-            DetachedSetNeeds<ChoicesOf<S>, ProtocolOf<S>>,
-        >,
-    ProtocolOf<S>: StreamResetsOf,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
-        >,
-    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-{
-    /// Lend the layer once to `op`, with the stream set's shared state;
-    /// otherwise how the layer ended.
-    #[allow(clippy::type_complexity)] // the set of four type parameters
-    fn with_set<R, K, H, Rs, P, E>(
-        &self,
-        op: impl FnOnce(
-            &Arc<StreamSetShare<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>, K, H, Rs, P, E>>,
-        ) -> R,
-    ) -> Result<R, LayerEnd<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>
-    where
-        Rs: StreamResets,
-        StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
-                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-                StreamResetsOfParts<ProtocolOf<S>>,
-                Handle = LockedStreamSetHandle<
-                    CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-                    K,
-                    H,
-                    Rs,
-                    P,
-                    E,
-                >,
-            >,
-    {
-        self.reach()
-            .lend_layer_with::<DetachedSetNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
-                list![SAKUYA_AUTH],
-                (),
-                |loan| match loan {
-                    LayerLoan::Live(list_pat![set]) => {
-                        let shared = <S::Composition as StreamAccess>::streams_mut(set)
-                            .handle()
-                            .shared;
-                        Ok(op(&shared))
-                    }
-                    LayerLoan::Ended(ended) => Err(ended.end),
-                },
-            )
-    }
-}
-
-/// The handle of an established layer whose stream set is the locked one
-/// opens this side's streams with independent shares: each try, and each
-/// poll of a wait, lends the layer once, takes the set's handle from it,
-/// and publishes the streams' intents through the set's intake. What it
-/// opens holds the set's shared state, apart from the connection, and the
-/// credential itself.
-impl<S, K, H, Rs, P, E, I> OpenDetachedStreams<I> for EstablishedLayerHandle<S>
-where
-    S: SharedConnection<Composition: StreamAccess>,
-    <S::Composition as ConnectionComposition>::Driver: Lend<
-            kind::Established<ChoicesOf<S>, ProtocolOf<S>>,
-            DetachedSetNeeds<ChoicesOf<S>, ProtocolOf<S>>,
-        >,
-    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
-    I: 'static,
-    LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
-    Rs: StreamResets,
-    E: SharedEvents,
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
-        >,
-    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
-            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamResetsOfParts<ProtocolOf<S>>,
-            Handle = LockedStreamSetHandle<
-                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-                K,
-                H,
-                Rs,
-                P,
-                E,
-            >,
-        > + 'static,
-    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-{
-    type SendShare =
-        LockedStreamSendShare<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>, K, Rs, P, H, E>;
-    type ReceiveShare = ReceiveShareOf<
-        CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-        K,
-        Rs,
-        P,
-        H,
-        E,
-        LayerSelectionOf<ChoicesOf<S>>,
-    >;
-    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
-    type OpenBiDetached<'a>
-        = impl Future<
-        Output = Result<
-            (StreamWriter<Self::SendShare>, Self::ReceiveShare),
-            LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
-        >,
-    >
-    where
-        Self: 'a;
-    type OpenUniDetached<'a>
-        = impl Future<
-        Output = Result<
-            StreamWriter<Self::SendShare>,
-            LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
-        >,
-    >
-    where
-        Self: 'a;
-
-    fn open_bi_detached(&self) -> Self::OpenBiDetached<'_> {
-        DetachedStreamFuture::new(self, |shared, waiter| {
-            waited(open_bi_now::<
-                _,
-                _,
-                _,
-                _,
-                _,
-                <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role,
-                _,
-            >(shared, Some(waiter)))
-        })
-    }
-
-    fn open_uni_detached(&self) -> Self::OpenUniDetached<'_> {
-        DetachedStreamFuture::new(self, |shared, waiter| {
-            waited(open_uni_now::<
-                _,
-                _,
-                _,
-                _,
-                _,
-                <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role,
-                _,
-            >(shared, Some(waiter)))
-        })
-    }
-
-    fn try_open_bi_detached(
-        &self,
-    ) -> Result<
-        (StreamWriter<Self::SendShare>, Self::ReceiveShare),
-        TryOpenStreamError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
-    > {
-        self.with_set::<_, K, H, Rs, P, E>(|shared| tried(open_bi_now(shared, None)))
-            .unwrap_or_else(|end| Err(LayerEndedError::new(end).into()))
-    }
-
-    fn try_open_uni_detached(
-        &self,
-    ) -> Result<
-        StreamWriter<Self::SendShare>,
-        TryOpenStreamError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
-    > {
-        self.with_set::<_, K, H, Rs, P, E>(|shared| {
-            tried(open_uni_now::<
-                _,
-                _,
-                _,
-                _,
-                _,
-                <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role,
-                _,
-            >(shared, None))
-        })
-        .unwrap_or_else(|end| Err(LayerEndedError::new(end).into()))
-    }
-}
-
-/// Shared state of a locked stream set.
-type SharedSet<Lc, K, H, Rs, P, E> = Arc<StreamSetShare<Lc, K, H, Rs, P, E>>;
-
-/// One try of a wait to open or to accept a stream on the set given.
-type StreamTry<Lc, K, H, Rs, P, E, R> =
-    fn(&SharedSet<Lc, K, H, Rs, P, E>, StreamWaiter<'_>) -> Poll<Result<R, LayerEndedError<Lc>>>;
-
-/// The wait to open or to accept a stream with independent shares: each poll
-/// lends the layer once, and dropping it withdraws its registration.
-struct DetachedStreamFuture<'a, S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R> {
-    handle: &'a EstablishedLayerHandle<S>,
-    /// The set `waiting` is registered with, once it waited.
-    shared: Option<SharedSet<Lc, K, H, Rs, P, E>>,
-    waiting: Option<StreamWaiterToken>,
-    completed: bool,
-    attempt: StreamTry<Lc, K, H, Rs, P, E, R>,
-}
-
-impl<'a, S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R>
-    DetachedStreamFuture<'a, S, Lc, K, H, Rs, P, E, R>
-{
-    fn new(
-        handle: &'a EstablishedLayerHandle<S>,
-        attempt: StreamTry<Lc, K, H, Rs, P, E, R>,
-    ) -> Self {
-        Self {
-            handle,
-            shared: None,
-            waiting: None,
-            completed: false,
-            attempt,
-        }
-    }
-}
-
-impl<S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R> Unpin
-    for DetachedStreamFuture<'_, S, Lc, K, H, Rs, P, E, R>
-{
-}
-
-impl<S, K, H, Rs, P, E, R> Future
-    for DetachedStreamFuture<'_, S, CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>, K, H, Rs, P, E, R>
-where
-    S: SharedConnection<Composition: StreamAccess>,
-    <S::Composition as ConnectionComposition>::Driver: Lend<
-            kind::Established<ChoicesOf<S>, ProtocolOf<S>>,
-            DetachedSetNeeds<ChoicesOf<S>, ProtocolOf<S>>,
-        >,
-    ProtocolOf<S>: StreamResetsOf,
-    Rs: StreamResets,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
-        >,
-    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
-            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamResetsOfParts<ProtocolOf<S>>,
-            Handle = LockedStreamSetHandle<
-                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-                K,
-                H,
-                Rs,
-                P,
-                E,
-            >,
-        > + 'static,
-    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-{
-    type Output = Result<R, LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if self.completed {
-            return Poll::Pending;
-        }
-        let this = &mut *self;
-        let poll = this
-            .handle
-            .with_set::<_, K, H, Rs, P, E>(|shared| {
-                let poll = (this.attempt)(shared, StreamWaiter::new(&mut this.waiting, cx.waker()));
-                if poll.is_pending() && this.shared.is_none() {
-                    this.shared = Some(Arc::clone(shared));
-                }
-                poll
-            })
-            .unwrap_or_else(|end| Poll::Ready(Err(LayerEndedError::new(end))));
-        if poll.is_ready() {
-            this.completed = true;
-            this.waiting = None;
-            this.shared = None;
-        }
-        poll
-    }
-}
-
-impl<S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R> Drop
-    for DetachedStreamFuture<'_, S, Lc, K, H, Rs, P, E, R>
-{
-    fn drop(&mut self) {
-        if let (Some(shared), Some(waiting)) = (self.shared.take(), self.waiting.take()) {
-            shared.cancel_wait(waiting);
-        }
-    }
-}
-
-/// The handle of an established layer whose stream set is the locked one
-/// accepts the peer's streams with independent shares, in the order they
-/// opened; each poll lends the layer once, and `I` is as for opening.
-impl<S, K, H, Rs, P, E, I> AcceptDetachedStreams<I> for EstablishedLayerHandle<S>
-where
-    S: SharedConnection<Composition: StreamAccess>,
-    <S::Composition as ConnectionComposition>::Driver: Lend<
-            kind::Established<ChoicesOf<S>, ProtocolOf<S>>,
-            DetachedSetNeeds<ChoicesOf<S>, ProtocolOf<S>>,
-        >,
-    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
-    I: 'static,
-    LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
-    Rs: StreamResets,
-    E: SharedEvents,
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
-        >,
-    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
-            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamResetsOfParts<ProtocolOf<S>>,
-            Handle = LockedStreamSetHandle<
-                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-                K,
-                H,
-                Rs,
-                P,
-                E,
-            >,
-        > + 'static,
-    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-{
-    type SendShare =
-        LockedStreamSendShare<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>, K, Rs, P, H, E>;
-    type ReceiveShare = ReceiveShareOf<
-        CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-        K,
-        Rs,
-        P,
-        H,
-        E,
-        LayerSelectionOf<ChoicesOf<S>>,
-    >;
-    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
-    type AcceptBiDetached<'a>
-        = impl Future<
-        Output = Result<
-            (StreamWriter<Self::SendShare>, Self::ReceiveShare),
-            LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
-        >,
-    >
-    where
-        Self: 'a;
-    type AcceptUniDetached<'a>
-        = impl Future<
-        Output = Result<
-            Self::ReceiveShare,
-            LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
-        >,
-    >
-    where
-        Self: 'a;
-
-    fn accept_bi_detached(&self) -> Self::AcceptBiDetached<'_> {
-        DetachedStreamFuture::new(self, poll_accept_bi)
-    }
-
-    fn accept_uni_detached(&self) -> Self::AcceptUniDetached<'_> {
-        DetachedStreamFuture::new(self, poll_accept_uni)
-    }
-}

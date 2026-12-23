@@ -41,6 +41,8 @@ type BothEnds<Lc, K, H, Rs, P, E, Ro> = (
 impl<A, Lc, K, H, Rs, P, E, Ij, Ro> ApplicationStreams<A, Ij, Ro>
     for LockedStreamSet<Lc, K, H, Rs, P, E>
 where
+    Ij: 'static,
+    Ro: 'static,
     A: LayerLender<Set = Self, CloseCause = Lc>,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     Rs: StreamResets,
@@ -207,7 +209,7 @@ where
         set: &mut LockedStreamSet<Lc, K, H, Rs, P, E>,
         wait: StreamWaiterToken,
     ) -> Option<Waker> {
-        set.shared.cancel_wait_unwoken(wait)
+        set.shared.cancel_wait(wait)
     }
 }
 
@@ -255,7 +257,7 @@ where
         set: &mut LockedStreamSet<Lc, K, H, Rs, P, E>,
         wait: StreamWaiterToken,
     ) -> Option<Waker> {
-        set.shared.cancel_wait_unwoken(wait)
+        set.shared.cancel_wait(wait)
     }
 }
 
@@ -300,7 +302,7 @@ where
         set: &mut LockedStreamSet<Lc, K, H, Rs, P, E>,
         wait: StreamWaiterToken,
     ) -> Option<Waker> {
-        set.shared.cancel_wait_unwoken(wait)
+        set.shared.cancel_wait(wait)
     }
 }
 
@@ -345,6 +347,6 @@ where
         set: &mut LockedStreamSet<Lc, K, H, Rs, P, E>,
         wait: StreamWaiterToken,
     ) -> Option<Waker> {
-        set.shared.cancel_wait_unwoken(wait)
+        set.shared.cancel_wait(wait)
     }
 }

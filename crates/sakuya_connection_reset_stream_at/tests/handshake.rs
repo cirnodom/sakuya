@@ -462,138 +462,149 @@ mod locked_client {
     }
 }
 
-/// Regression test for 庚-01: when the peer did not negotiate
-/// `reset_stream_at` and the layer ends normally, both a detached writer
-/// (`LockedStreamSendShare`) and a shared writer (`SharedStreamSend`)
-/// report `LayerEnded` with the same close cause rather than
-/// `NotSupportedByPeer`.
-#[test]
-fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
-    common::events::reset();
-    common::reset_links();
-    advance_to(ms(0));
-    let clock = tls_clock();
-    let (client_link, server_link) = (link(), link());
-    let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let client_start = locked_client::start(
-        false,
-        TestLink(client_link.clone()),
-        client_receiver,
-        &client_routing,
-    );
-    let SharedStart {
-        connection: client,
-        driver: mut client_driver,
-    } = driving::share(client_start, client_engine(&clock, 1), |driver| {
-        Rc::new(RefCell::new(driver))
-    });
-    let client_outer = Outer::new();
-    assert!(client_outer.poll(&mut client_driver).is_pending());
-    let first_flight: Vec<_> = common::take_sent()
-        .into_iter()
-        .map(|(_, datagram)| arrived(datagram, &server_link))
-        .collect();
+/// When the peer did not negotiate `reset_stream_at` and the layer ends
+/// normally, every writer of a client that `$client::start` starts reports
+/// `LayerEnded` with the same close cause, and not `NotSupportedByPeer`.
+macro_rules! writers_agree_on_the_layer_end {
+    ($client:ident) => {
+        common::events::reset();
+        common::reset_links();
+        advance_to(ms(0));
+        let clock = tls_clock();
+        let (client_link, server_link) = (link(), link());
+        let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+        let client_start = $client::start(
+            false,
+            TestLink(client_link.clone()),
+            client_receiver,
+            &client_routing,
+        );
+        let SharedStart {
+            connection: client,
+            driver: mut client_driver,
+        } = driving::share(client_start, client_engine(&clock, 1), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
+        let client_outer = Outer::new();
+        assert!(client_outer.poll(&mut client_driver).is_pending());
+        let first_flight: Vec<_> = common::take_sent()
+            .into_iter()
+            .map(|(_, datagram)| arrived(datagram, &server_link))
+            .collect();
 
-    let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let server_start = <Mine as ConnectionComposition>::connection(
-        TestClock,
-        list![
-            server_args(
-                FirstFlight::Datagrams(first_flight),
-                server_receiver,
-                &server_routing
-            ),
-            extension_args(false),
-        ],
-        SoleLogicalPath,
-        TestLink(server_link.clone()),
-    );
-    let mut server_driver = driving::share(server_start, server_engine(&clock), |driver| {
-        Rc::new(RefCell::new(driver))
-    })
-    .driver;
-    let client_handle = ConnectionHandle::new(Rc::clone(&client));
-    let server_outer = Outer::new();
+        let (server_routing, server_receiver) =
+            Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+        let server_start = <Mine as ConnectionComposition>::connection(
+            TestClock,
+            list![
+                server_args(
+                    FirstFlight::Datagrams(first_flight),
+                    server_receiver,
+                    &server_routing
+                ),
+                extension_args(false),
+            ],
+            SoleLogicalPath,
+            TestLink(server_link.clone()),
+        );
+        let mut server_driver = driving::share(server_start, server_engine(&clock), |driver| {
+            Rc::new(RefCell::new(driver))
+        })
+        .driver;
+        let client_handle = ConnectionHandle::new(Rc::clone(&client));
+        let server_outer = Outer::new();
 
-    let mut writers = None;
-    let mut closed = false;
-    let mut verified = false;
-    for tick in 0..3000 {
-        advance_to(ms(tick));
-        loop {
-            assert!(server_outer.poll(&mut server_driver).is_pending());
-            let server_sent = common::take_sent();
-            let server_moved = !server_sent.is_empty();
-            for (_, datagram) in server_sent {
-                client_routing.deliver(datagram, &client_link);
+        let mut writers = None;
+        let mut closed = false;
+        let mut verified = false;
+        for tick in 0..3000 {
+            advance_to(ms(tick));
+            loop {
+                assert!(server_outer.poll(&mut server_driver).is_pending());
+                let server_sent = common::take_sent();
+                let server_moved = !server_sent.is_empty();
+                for (_, datagram) in server_sent {
+                    client_routing.deliver(datagram, &client_link);
+                }
+
+                assert!(client_outer.poll(&mut client_driver).is_pending());
+                let client_sent = common::take_sent();
+                if !server_moved && client_sent.is_empty() {
+                    break;
+                }
+                for (_, datagram) in client_sent {
+                    server_routing.deliver(datagram, &server_link);
+                }
             }
-
-            assert!(client_outer.poll(&mut client_driver).is_pending());
-            let client_sent = common::take_sent();
-            if !server_moved && client_sent.is_empty() {
+            if writers.is_none()
+                && let Poll::Ready(layer) = poll_now(client_handle.established())
+            {
+                let layer = layer.expect("the client's handshake completed");
+                let (first, _first_reader) =
+                    layer.try_open_bi().expect("the server grants streams");
+                let (second, _second_reader) = layer
+                    .try_open_bi()
+                    .expect("the server grants a second stream");
+                writers = Some((first, second));
+            }
+            if writers.is_some() && !closed {
+                closed = true;
+                client_handle.close(common::AppClose(7));
+                continue;
+            }
+            if closed
+                && let Some((first, second)) = writers.as_mut()
+                && matches!(
+                    first.close(),
+                    Err(sakuya_stream_v1::send::finish::CloseError::LayerEnded { .. })
+                )
+            {
+                let first_err = first
+                    .reset_at(code(7), VarInt::ZERO)
+                    .expect_err("the first writer must report layer end");
+                let second_err = second
+                    .reset_at(code(7), VarInt::ZERO)
+                    .expect_err("the second writer must report layer end");
+                assert!(matches!(
+                    poll_now(first.reliable_acknowledged()),
+                    Poll::Ready(Err(_))
+                ));
+                assert!(matches!(
+                    poll_now(second.reliable_acknowledged()),
+                    Poll::Ready(Err(_))
+                ));
+                let extract_local_close = |err: ResetAtError<_>| match err {
+                    ResetAtError::Stream {
+                        source: SendResetAtError::LayerEnded { source },
+                    } => match source.end() {
+                        LayerEnd::ConnectionClosed(CloseReason::Local(cause)) => Arc::clone(cause),
+                        other => panic!("unexpected layer end: {other:?}"),
+                    },
+                    other => panic!("unexpected reset error: {other:?}"),
+                };
+                let first_cause = extract_local_close(first_err);
+                let second_cause = extract_local_close(second_err);
+                assert!(matches!(
+                    first_cause.as_ref(),
+                    LocalCloseCause::Application(common::AppClose(7))
+                ));
+                assert!(Arc::ptr_eq(&first_cause, &second_cause));
+                verified = true;
                 break;
             }
-            for (_, datagram) in client_sent {
-                server_routing.deliver(datagram, &server_link);
-            }
         }
-        if writers.is_none()
-            && let Poll::Ready(layer) = poll_now(client_handle.established())
-        {
-            let layer = layer.expect("the client's handshake completed");
-            let (detached_writer, _detached_reader) = layer
-                .try_open_bi_detached()
-                .expect("the server grants streams");
-            let (shared_writer, _shared_reader) = layer
-                .try_open_bi()
-                .expect("the server grants a second stream");
-            writers = Some((detached_writer, shared_writer));
-        }
-        if writers.is_some() && !closed {
-            closed = true;
-            client_handle.close(common::AppClose(7));
-            continue;
-        }
-        if closed
-            && let Some((detached_writer, shared_writer)) = writers.as_mut()
-            && matches!(
-                detached_writer.close(),
-                Err(sakuya_stream_v1::send::finish::CloseError::LayerEnded { .. })
-            )
-        {
-            let detached_err = detached_writer
-                .reset_at(code(7), VarInt::ZERO)
-                .expect_err("detached writer must report layer end");
-            let shared_err = shared_writer
-                .reset_at(code(7), VarInt::ZERO)
-                .expect_err("shared writer must report layer end");
-            assert!(matches!(
-                poll_now(detached_writer.reliable_acknowledged()),
-                Poll::Ready(Err(_))
-            ));
-            assert!(matches!(
-                poll_now(shared_writer.reliable_acknowledged()),
-                Poll::Ready(Err(_))
-            ));
-            let extract_local_close = |err: ResetAtError<_>| match err {
-                ResetAtError::Stream {
-                    source: SendResetAtError::LayerEnded { source },
-                } => match source.end() {
-                    LayerEnd::ConnectionClosed(CloseReason::Local(cause)) => Arc::clone(cause),
-                    other => panic!("unexpected layer end: {other:?}"),
-                },
-                other => panic!("unexpected reset error: {other:?}"),
-            };
-            let detached_cause = extract_local_close(detached_err);
-            let shared_cause = extract_local_close(shared_err);
-            assert!(matches!(
-                detached_cause.as_ref(),
-                LocalCloseCause::Application(common::AppClose(7))
-            ));
-            assert!(Arc::ptr_eq(&detached_cause, &shared_cause));
-            verified = true;
-            break;
-        }
-    }
-    assert!(verified, "client did not close within 3s");
+        assert!(verified, "client did not close within 3s");
+    };
+}
+
+/// The writers keep an entry to the layer and find their streams through it.
+#[test]
+fn lent_writers_agree_on_layer_ended_after_normal_close() {
+    writers_agree_on_the_layer_end!(client);
+}
+
+/// The writers stand alone, each with its part of the stream.
+#[test]
+fn locked_writers_agree_on_layer_ended_after_normal_close() {
+    writers_agree_on_the_layer_end!(locked_client);
 }

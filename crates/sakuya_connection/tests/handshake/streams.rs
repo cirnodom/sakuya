@@ -2,18 +2,16 @@ use std::{
     future::Future as _,
     num::NonZeroUsize,
     pin::pin,
-    rc::Rc,
     sync::Arc,
     task::{Context, Poll, Waker},
 };
 
 use bytes::Bytes;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+use nitori_sync::{IntoShared, LocalShare};
 use sakuya_connection::prelude::*;
 use sakuya_connection::v1::{
-    application_handles::established_layer::TryOpenStreamError,
-    events::EventInitiator,
-    streams::{StreamReaderCredential, StreamWriterCredential},
+    application_handles::established_layer::TryOpenStreamError, events::EventInitiator,
 };
 use sakuya_stream_v1::{receive::read::ReadError, send::write::WriteError};
 use sakuya_var_int::VarInt;
@@ -80,8 +78,7 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_a_stream() {
     assert_eq!(request, b"ping");
     assert_eq!(answer, b"pong");
 }
-/// The client's writer turns into one with a shared credential and is
-/// cloned: dropping one of the two writers does not give the stream up,
+/// The client's writer turns into one that can be shared and is cloned: dropping one of the two writers does not give the stream up,
 /// and the server goes on waiting for more; dropping the last one does, and
 /// the stream's termination policy resets it, which the server reads.
 #[test]
@@ -101,7 +98,7 @@ fn a_stream_is_given_up_once_the_last_of_its_shared_writers_is_dropped() {
             let (mut writer, reader) = layer.try_open_bi().expect("a stream");
             client_reader = Some(reader);
             ready(writer.write_all_unpin(Bytes::from_static(b"ab"), ())).expect("written");
-            let writer = writer.into_shared::<Arc<StreamWriterCredential>>();
+            let writer = IntoShared::<LocalShare>::into_shared(writer);
             let second = writer.clone();
             writers = Some((Some(writer), Some(second)));
         }
@@ -152,8 +149,7 @@ fn a_stream_is_given_up_once_the_last_of_its_shared_writers_is_dropped() {
     drop(client_reader);
 }
 
-/// The server's reader turns into one with a shared credential, behind an
-/// `Rc`, and is cloned: the client goes on writing while one of the two
+/// The server's reader turns into one shared on its thread, and is cloned: the client goes on writing while one of the two
 /// readers is left, and both read the same stream; once the last one is
 /// dropped, the server asks the client to stop, and the client's writes
 /// fail.
@@ -187,7 +183,7 @@ fn reading_is_given_up_once_the_last_of_the_shared_readers_is_dropped() {
         {
             let (writer, reader) = stream.expect("the client's stream is accepted");
             server_writer = Some(writer);
-            let reader = reader.into_shared::<Rc<StreamReaderCredential>>();
+            let reader = IntoShared::<LocalShare>::into_shared(reader);
             let second = reader.clone();
             readers = Some((Some(reader), Some(second)));
         }

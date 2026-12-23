@@ -45,7 +45,7 @@ impl LayerOperation<Lender> for OpenBiId {
     }
 
     fn cancel_wait(set: &mut TestSet, wait: StreamWaiterToken) -> Option<Waker> {
-        set.shared.cancel_wait_unwoken(wait)
+        set.shared.cancel_wait(wait)
     }
 }
 

@@ -98,23 +98,22 @@ fn cancelling_an_accept_removes_only_its_own_registration() {
         let first = Waker::from(shared.clone());
         let second = Waker::from(replacement.clone());
         let mut cx = Context::from_waker(&first);
-        let mut borrowed = Box::pin(layer.accept_bi());
-        let mut owned = Box::pin(layer.accept_bi_owned());
-        assert!(borrowed.as_mut().poll(&mut cx).is_pending());
-        assert!(owned.as_mut().poll(&mut cx).is_pending());
+        let mut one = Box::pin(layer.accept_bi());
+        let mut other = Box::pin(layer.accept_bi());
+        assert!(one.as_mut().poll(&mut cx).is_pending());
+        assert!(other.as_mut().poll(&mut cx).is_pending());
         assert_eq!(Arc::strong_count(&shared), 4);
         assert!(
-            borrowed
-                .as_mut()
+            one.as_mut()
                 .poll(&mut Context::from_waker(&second))
                 .is_pending()
         );
         assert_eq!(Arc::strong_count(&shared), 3);
         assert_eq!(Arc::strong_count(&replacement), 3);
-        drop(borrowed);
+        drop(one);
         assert_eq!(Arc::strong_count(&replacement), 2);
         assert_eq!(Arc::strong_count(&shared), 3);
-        drop(owned);
+        drop(other);
         assert_eq!(Arc::strong_count(&shared), 2);
         tested = true;
         true
@@ -122,8 +121,8 @@ fn cancelling_an_accept_removes_only_its_own_registration() {
     assert!(tested);
 }
 
-/// An accept through the shared connection that was woken for a stream and is
-/// dropped before it took it wakes the next one that waits.
+/// An accept that was woken for a stream and is dropped before it took it wakes
+/// the next one that waits.
 #[test]
 fn a_woken_accept_that_is_dropped_wakes_the_next() {
     let mut waits = None;
@@ -134,7 +133,7 @@ fn a_woken_accept_that_is_dropped_wakes_the_next() {
             if let Poll::Ready(layer) = run.server_established() {
                 let wait = || {
                     let wakes = Arc::new(CountingWake::default());
-                    let mut accept = Box::pin(layer.accept_bi_owned());
+                    let mut accept = Box::pin(layer.accept_bi());
                     let waker = Waker::from(Arc::clone(&wakes));
                     let polled = accept.as_mut().poll(&mut Context::from_waker(&waker));
                     assert!(polled.is_pending(), "the client opened no stream");

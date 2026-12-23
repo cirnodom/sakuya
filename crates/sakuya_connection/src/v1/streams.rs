@@ -55,7 +55,6 @@ pub use stream_waiters::{StreamWaiter, StreamWaiterToken};
 
 use core::{
     num::NonZeroUsize,
-    sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll, Waker},
 };
 use sakuya_stream_v1::receive::violation::ResetStreamViolation;
@@ -938,7 +937,6 @@ impl StreamWriterCredential {
 #[derive(Debug)]
 pub struct StreamReaderCredential {
     stream_id: StreamId,
-    zero_rtt: AtomicBool,
 }
 
 impl StreamReaderCredential {
@@ -947,27 +945,13 @@ impl StreamReaderCredential {
         ///
         /// Public only for tests: with the feature `test-util`.
         pub fn new(stream_id: StreamId) -> Self {
-            Self {
-                stream_id,
-                zero_rtt: AtomicBool::new(false),
-            }
+            Self { stream_id }
         }
     }
 
     /// The stream's ID.
     pub fn stream_id(&self) -> StreamId {
         self.stream_id
-    }
-
-    /// Records that data for this stream arrived in a 0-RTT packet.
-    pub(crate) fn note_zero_rtt(&self) {
-        self.zero_rtt.store(true, Ordering::Release);
-    }
-
-    /// Whether any reader holding this credential has observed 0-RTT data on
-    /// this stream.
-    pub(crate) fn received_zero_rtt(&self) -> bool {
-        self.zero_rtt.load(Ordering::Acquire)
     }
 }
 

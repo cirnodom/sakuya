@@ -218,7 +218,7 @@ fn a_probe_timeout_reports_recovery_metrics_without_an_ack() {
 
 #[test]
 fn server_ticket_issue_failure_reports_event_and_keeps_connection_open() {
-    use std::{cell::RefCell, rc::Rc, sync::Arc};
+    use std::sync::Arc;
 
     use kasen_handshake::{
         message::new_session_ticket::TicketLifetime, server::ticket::ZeroRttOnceTicketTable,
@@ -235,23 +235,7 @@ fn server_ticket_issue_failure_reports_event_and_keeps_connection_open() {
             close::CloseReasonRecord,
         },
     };
-
-    struct LocalShared<'a, D>(Rc<RefCell<&'a mut D>>);
-
-    impl<D> Clone for LocalShared<'_, D> {
-        fn clone(&self) -> Self {
-            Self(Rc::clone(&self.0))
-        }
-    }
-
-    impl<C: sakuya_connection::connection_driver::ConnectionComposition> SharedConnection
-        for LocalShared<'_, ConnectionDriver<C>>
-    {
-        type Composition = C;
-        fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<C>) -> R) -> R {
-            op(&mut self.0.borrow_mut())
-        }
-    }
+    use sakuya_test_support::driving::SharedStart;
 
     let clock = tls_clock();
     let full_tickets = ZeroRttOnceTicketTable::new(
@@ -262,96 +246,111 @@ fn server_ticket_issue_failure_reports_event_and_keeps_connection_open() {
         true,
         0,
     );
-    with_native_drivers_with_engines(
+    let mut drivers = native_drivers(
         ServerFirstFlight::Datagrams,
         client_engine(&clock, 1),
         server_engine_with_tickets(&clock, full_tickets),
         None,
-        |client, co, cr, cl, server, sr, sl, so| {
-            run_native_handshake(client, co, cr, cl, server, sr, sl, so);
-            poll_and_deliver(so, server, cr, cl);
+    );
+    drivers.run_handshake();
+    let NativeDrivers {
+        client,
+        client_outer: co,
+        client_routing: cr,
+        client_link: cl,
+        mut server,
+        server_routing: sr,
+        server_link: sl,
+        server_outer: so,
+    } = drivers;
+    poll_and_deliver(&so, &mut server, &cr, &cl);
 
-            let recorded = events::recorded(Role::Server);
-            assert!(
-                recorded.iter().any(|event| matches!(
-                    event,
-                    Recorded::SessionTicketIssueFailed { reason }
-                        if reason.contains("ticket sealing failed")
-                            && reason.contains("ticket table full")
-                )),
-                "expected SessionTicketIssueFailed with root cause: {recorded:?}"
-            );
-            assert!(
-                !recorded
-                    .iter()
-                    .any(|event| matches!(event, Recorded::Closed { .. })),
-                "server must stay open after non-fatal ticket failure: {recorded:?}"
-            );
-            let server_closed = server
-                .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-                    ViewField::<CloseReasonRecord<v1::CloseCauseOf<ServerChoices, Parts>>>::into_field(view)
-                        .is_written()
-                })
-                .unwrap()
-                .expect("server root lives");
-            assert!(!server_closed);
+    let recorded = events::recorded(Role::Server);
+    assert!(
+        recorded.iter().any(|event| matches!(
+            event,
+            Recorded::SessionTicketIssueFailed { reason }
+                if reason.contains("ticket sealing failed")
+                    && reason.contains("ticket table full")
+        )),
+        "expected SessionTicketIssueFailed with root cause: {recorded:?}"
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|event| matches!(event, Recorded::Closed { .. })),
+        "server must stay open after non-fatal ticket failure: {recorded:?}"
+    );
+    let server_closed = server
+        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+            ViewField::<CloseReasonRecord<v1::CloseCauseOf<ServerChoices, Parts>>>::into_field(view)
+                .is_written()
+        })
+        .unwrap()
+        .expect("server root lives");
+    assert!(!server_closed);
 
-            let client_shared = LocalShared(Rc::new(RefCell::new(&mut **client)));
-            let server_shared = LocalShared(Rc::new(RefCell::new(&mut **server)));
-            let client_handle = ConnectionHandle::new(client_shared.clone());
-            let server_handle = ConnectionHandle::new(server_shared.clone());
-            let Poll::Ready(Ok(client_layer)) = poll_now(client_handle.established()) else {
-                panic!("client established");
-            };
-            let Poll::Ready(Ok(server_layer)) = poll_now(server_handle.established()) else {
-                panic!("server established");
-            };
+    // the driving futures are kept: dropping one ends its connection
+    let SharedStart {
+        connection: client_shared,
+        driver: _client_driving,
+    } = client.into_shared();
+    let SharedStart {
+        connection: server_shared,
+        driver: _server_driving,
+    } = server.into_shared();
+    let client_handle = ConnectionHandle::new(client_shared.clone());
+    let server_handle = ConnectionHandle::new(server_shared.clone());
+    let Poll::Ready(Ok(client_layer)) = poll_now(client_handle.established()) else {
+        panic!("client established");
+    };
+    let Poll::Ready(Ok(server_layer)) = poll_now(server_handle.established()) else {
+        panic!("server established");
+    };
 
-            let (mut c_writer, mut c_reader) = client_layer.try_open_bi().expect("open bi stream");
-            ready(c_writer.write_all_unpin(Bytes::from_static(b"ping"), ())).expect("write ping");
-            c_writer.close().expect("close client send");
+    let (mut c_writer, mut c_reader) = client_layer.try_open_bi().expect("open bi stream");
+    ready(c_writer.write_all_unpin(Bytes::from_static(b"ping"), ())).expect("write ping");
+    c_writer.close().expect("close client send");
 
-            let mut accepted = None;
-            let mut server_rx = Vec::new();
-            let mut client_rx = Vec::new();
-            let mut server_replied = false;
-            for tick in 0..50 {
-                advance_to(common::now() + ms(1 + tick));
-                client_shared.with(|c| poll_and_deliver(co, c, sr, sl));
-                server_shared.with(|s| poll_and_deliver(so, s, cr, cl));
-                if accepted.is_none()
-                    && let Poll::Ready(Ok(stream)) = poll_now(server_layer.accept_bi())
-                {
-                    accepted = Some(stream);
-                }
-                if let Some((s_writer, s_reader)) = &mut accepted
-                    && !server_replied
-                {
-                    while let Poll::Ready(Ok(Some(ChunkSegment { chunk, .. }))) =
-                        poll_now(s_reader.read_chunk_unpin(NonZeroUsize::new(16).unwrap()))
-                    {
-                        server_rx.extend_from_slice(&chunk);
-                    }
-                    if server_rx == b"ping" {
-                        ready(s_writer.write_all_unpin(Bytes::from_static(b"pong"), ()))
-                            .expect("write pong");
-                        s_writer.close().expect("close server send");
-                        server_replied = true;
-                    }
-                }
-                while let Poll::Ready(Ok(Some(ChunkSegment { chunk, .. }))) =
-                    poll_now(c_reader.read_chunk_unpin(NonZeroUsize::new(16).unwrap()))
-                {
-                    client_rx.extend_from_slice(&chunk);
-                }
-                if server_replied && client_rx == b"pong" {
-                    return;
-                }
+    let mut accepted = None;
+    let mut server_rx = Vec::new();
+    let mut client_rx = Vec::new();
+    let mut server_replied = false;
+    for tick in 0..50 {
+        advance_to(common::now() + ms(1 + tick));
+        client_shared.with(|c| poll_and_deliver(&co, c, &sr, &sl));
+        server_shared.with(|s| poll_and_deliver(&so, s, &cr, &cl));
+        if accepted.is_none()
+            && let Poll::Ready(Ok(stream)) = poll_now(server_layer.accept_bi())
+        {
+            accepted = Some(stream);
+        }
+        if let Some((s_writer, s_reader)) = &mut accepted
+            && !server_replied
+        {
+            while let Poll::Ready(Ok(Some(ChunkSegment { chunk, .. }))) =
+                poll_now(s_reader.read_chunk_unpin(NonZeroUsize::new(16).unwrap()))
+            {
+                server_rx.extend_from_slice(&chunk);
             }
-            panic!(
-                "application data exchange did not complete: server_rx={server_rx:?} client_rx={client_rx:?}"
-            );
-        },
+            if server_rx == b"ping" {
+                ready(s_writer.write_all_unpin(Bytes::from_static(b"pong"), ()))
+                    .expect("write pong");
+                s_writer.close().expect("close server send");
+                server_replied = true;
+            }
+        }
+        while let Poll::Ready(Ok(Some(ChunkSegment { chunk, .. }))) =
+            poll_now(c_reader.read_chunk_unpin(NonZeroUsize::new(16).unwrap()))
+        {
+            client_rx.extend_from_slice(&chunk);
+        }
+        if server_replied && client_rx == b"pong" {
+            return;
+        }
+    }
+    panic!(
+        "application data exchange did not complete: server_rx={server_rx:?} client_rx={client_rx:?}"
     );
 }
 

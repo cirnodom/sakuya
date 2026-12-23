@@ -1,6 +1,7 @@
 //! The streams of an established layer as its stream set gives them to the
 //! application ([`ApplicationStreams`]), and the entry to the layer they are
-//! reached through ([`StreamLayerLender`]).
+//! reached through ([`StreamLayerLender`]); the handle of the layer opens and
+//! accepts them with these.
 
 use core::fmt;
 use std::panic::resume_unwind;
@@ -9,9 +10,13 @@ use nitori_driver::nitori_hetero::{list, list_pat};
 use sakuya_stream_v1::connection::LayerEndedError;
 
 use super::{
+    connection::LayerSelectionOf,
     entry::LayerLoan,
-    established_layer::{SharedEstablishedLayer, TryOpenStreamError},
-    layer_call::{LayerLender, LayerOperation},
+    established_layer::{
+        AcceptStreams, EstablishedLayerHandle, LayerSelection, OpenStreams, SharedEstablishedLayer,
+        TryOpenStreamError,
+    },
+    layer_call::{LayerCall, LayerLender, LayerOperation},
     shared_stream::{HeldSetNeeds, StreamAccess},
     stream::{StreamWrite, StreamWriter},
 };
@@ -23,7 +28,7 @@ use crate::{
         CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         send::SendTypes,
         send_planning::{ComponentPublishing, HostSendStrategyTypes, PublisherOf},
-        streams::{StreamsOf, send::StreamIntent},
+        streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
     },
 };
 
@@ -32,15 +37,15 @@ type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposit
 
 /// What a stream set gives the application of its streams
 /// (`ApplicationStreams`): the operations that open and accept streams, each
-/// run by a [`LayerCall`](super::layer_call::LayerCall), and the handles they
+/// run by a [`LayerCall`], and the handles they
 /// give.
 ///
 /// `A` is the entry to the layer the set is lent through, which a handle may
 /// keep; `Ij` is where the stream intents are in the composition's sum of
 /// intents
-/// ([`StreamSetPositions`](crate::v1::streams::native_set::StreamSetPositions)),
+/// ([`StreamSetPositions`]),
 /// and `Ro` this side's role
-/// ([`LayerSelection`](super::established_layer::LayerSelection)).
+/// ([`LayerSelection`]).
 ///
 /// The set is lent only while its layer has not ended
 /// ([`LayerLender::with`]), so no operation gives that end. A handle may
@@ -52,13 +57,15 @@ pub trait ApplicationStreams<A: LayerLender<Set = Self>, Ij, Ro>: Sized {
     /// The reader of a stream, which holds its receiving part.
     type ReceiveStream;
     /// Opening a bidirectional stream.
-    type OpenBi: LayerOperation<A, Output = (StreamWriter<Self::SendStream>, Self::ReceiveStream)>;
+    type OpenBi: LayerOperation<A, Output = (StreamWriter<Self::SendStream>, Self::ReceiveStream)>
+        + 'static;
     /// Opening a unidirectional stream.
-    type OpenUni: LayerOperation<A, Output = StreamWriter<Self::SendStream>>;
+    type OpenUni: LayerOperation<A, Output = StreamWriter<Self::SendStream>> + 'static;
     /// Accepting the next bidirectional stream the peer opened.
-    type AcceptBi: LayerOperation<A, Output = (StreamWriter<Self::SendStream>, Self::ReceiveStream)>;
+    type AcceptBi: LayerOperation<A, Output = (StreamWriter<Self::SendStream>, Self::ReceiveStream)>
+        + 'static;
     /// Accepting the next unidirectional stream the peer opened.
-    type AcceptUni: LayerOperation<A, Output = Self::ReceiveStream>;
+    type AcceptUni: LayerOperation<A, Output = Self::ReceiveStream> + 'static;
 
     /// Open a bidirectional stream, waiting while the peer's limit on this
     /// side's streams allows none.
@@ -197,5 +204,123 @@ where
         }
         // invariant: the loan ran one of its branches, or panicked
         output.expect("the layer was lent, or has its end")
+    }
+}
+
+type SetOf<S> = StreamsOf<ChoicesOf<S>, ProtocolOf<S>>;
+/// Where the stream intents are in the composition's sum of intents.
+type PlaceOf<S> = <ProtocolOf<S> as StreamSetPositions>::Intent;
+/// This side's role.
+type RoleOf<S> = <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role;
+
+impl<S: SharedConnection> EstablishedLayerHandle<S> {
+    /// The entry to the layer's streams.
+    fn streams(&self) -> StreamLayerLender<S> {
+        StreamLayerLender::new(self.reach().clone())
+    }
+}
+
+/// The layer's stream set opens the streams, whatever the set.
+impl<S> OpenStreams for EstablishedLayerHandle<S>
+where
+    S: SharedConnection<Composition: StreamAccess> + 'static,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
+        >,
+    SetOf<S>: ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>> + 'static,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
+    LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
+    StreamLayerLender<S>: LayerLender<
+            Set = SetOf<S>,
+            Publisher = PublisherOf<ChoicesOf<S>, ProtocolOf<S>>,
+            CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+        >,
+{
+    type SendStream =
+        <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::SendStream;
+    type ReceiveStream = <SetOf<S> as ApplicationStreams<
+        StreamLayerLender<S>,
+        PlaceOf<S>,
+        RoleOf<S>,
+    >>::ReceiveStream;
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
+    type OpenBi = LayerCall<
+        StreamLayerLender<S>,
+        <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::OpenBi,
+    >;
+    type OpenUni = LayerCall<
+        StreamLayerLender<S>,
+        <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::OpenUni,
+    >;
+
+    fn open_bi(&self) -> Self::OpenBi {
+        LayerCall::new(self.streams(), <SetOf<S>>::open_bi())
+    }
+
+    fn open_uni(&self) -> Self::OpenUni {
+        LayerCall::new(self.streams(), <SetOf<S>>::open_uni())
+    }
+
+    fn try_open_bi(
+        &self,
+    ) -> Result<
+        (StreamWriter<Self::SendStream>, Self::ReceiveStream),
+        TryOpenStreamError<Self::CloseCause>,
+    > {
+        let lender = self.streams();
+        lender.with(|set, publish| <SetOf<S>>::try_open_bi(set, publish, &lender))?
+    }
+
+    fn try_open_uni(
+        &self,
+    ) -> Result<StreamWriter<Self::SendStream>, TryOpenStreamError<Self::CloseCause>> {
+        let lender = self.streams();
+        lender.with(|set, publish| <SetOf<S>>::try_open_uni(set, publish, &lender))?
+    }
+}
+
+/// The layer's stream set accepts the streams, whatever the set.
+impl<S> AcceptStreams for EstablishedLayerHandle<S>
+where
+    S: SharedConnection<Composition: StreamAccess> + 'static,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
+        >,
+    SetOf<S>: ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>> + 'static,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
+    LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
+    StreamLayerLender<S>: LayerLender<
+            Set = SetOf<S>,
+            Publisher = PublisherOf<ChoicesOf<S>, ProtocolOf<S>>,
+            CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+        >,
+{
+    type SendStream =
+        <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::SendStream;
+    type ReceiveStream = <SetOf<S> as ApplicationStreams<
+        StreamLayerLender<S>,
+        PlaceOf<S>,
+        RoleOf<S>,
+    >>::ReceiveStream;
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
+    type AcceptBi = LayerCall<
+        StreamLayerLender<S>,
+        <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::AcceptBi,
+    >;
+    type AcceptUni = LayerCall<
+        StreamLayerLender<S>,
+        <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::AcceptUni,
+    >;
+
+    fn accept_bi(&self) -> Self::AcceptBi {
+        LayerCall::new(self.streams(), <SetOf<S>>::accept_bi())
+    }
+
+    fn accept_uni(&self) -> Self::AcceptUni {
+        LayerCall::new(self.streams(), <SetOf<S>>::accept_uni())
     }
 }
