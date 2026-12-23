@@ -4,7 +4,8 @@ use std::{
     cell::{Cell, RefCell},
     pin::pin,
     rc::Rc,
-    task::{Context, Poll},
+    sync::Arc,
+    task::{Context, Poll, Wake, Waker},
 };
 
 use bytes::Bytes;
@@ -15,7 +16,7 @@ use sakuya_connection::{
         application_handles::connection::ConnectionHandle,
         close::LocalCloseCause,
         handshake::{
-            HandshakeAccessError, Started,
+            Handshake, HandshakeAccessError, Started,
             transport::{ReceiveQueueGrowthError, Transport as _},
         },
         handshake_done::ClientOnlyStart,
@@ -130,6 +131,49 @@ fn a_handshake_given_up_while_it_is_kept_ends_the_unsent_client() {
     };
     assert!(matches!(&*reason, LocalCloseCause::HandshakeAbandoned));
     assert!(common::take_sent().is_empty());
+}
+
+thread_local! {
+    static KEPT: RefCell<Option<Handshake<ClientDriver>>> = const { RefCell::new(None) };
+    static FOUND: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Looks for the close reason of the handshake kept as it is woken.
+struct LooksForTheReason;
+
+impl Wake for LooksForTheReason {
+    fn wake(self: Arc<Self>) {
+        let found = KEPT.with_borrow(|handshake| {
+            handshake
+                .as_ref()
+                .is_some_and(|handshake| handshake.close_reason().is_some())
+        });
+        FOUND.with_borrow_mut(|all| all.push(found));
+    }
+}
+
+#[test]
+fn the_reason_of_a_handshake_given_up_is_there_as_its_task_wakes() {
+    reset();
+    let fixture = client();
+    let Started {
+        mut driver,
+        mut handshake,
+    } = fixture.started;
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    let waker = Waker::from(Arc::new(LooksForTheReason));
+    assert!(
+        handshake
+            .poll_stopped(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    handshake.abandon();
+    KEPT.set(Some(handshake));
+    FOUND.take();
+    assert!(outer.poll(&mut driver).is_ready());
+    drop(KEPT.take());
+    assert_eq!(FOUND.take(), [true]);
 }
 
 #[test]

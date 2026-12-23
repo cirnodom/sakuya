@@ -127,11 +127,14 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
             }
             Some(End::Abandoned) => {}
         }
-        self.handshake_watch = None;
-        // If an earlier panic ended the tree, its retained reason wins.
+        // The reason is written before the handshake's task is woken: whoever
+        // kept a handshake it gave up reads it then, from any thread. If an
+        // earlier panic ended the tree, its retained reason wins.
         let _ = self.lend_public::<_, Cap<RecordCloseCap<C::Choices, C::Protocol>>, _>(
             &KeyAddress::here(),
             |mut close| close.handshake_abandoned(),
         );
+        self.give_up_handshake();
+        self.drop_discarded();
     }
 }
