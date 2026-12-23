@@ -6,6 +6,7 @@ use std::{
     num::NonZeroUsize,
     pin::{Pin, pin},
     rc::Rc,
+    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -77,8 +78,12 @@ include!("../common/choices.rs");
 // to use its engine.
 pub(crate) enum ApplicationHandshake {}
 
+// The exporter of the application's own handshake, with nothing of kasen's
+// key schedule. The token tells which value the connection handed out.
+pub(crate) struct ApplicationExporter(Arc<()>);
+
 impl ClientHandshakeTypes for ApplicationHandshake {
-    type Crypto = AwsLcBackend;
+    type Exporter = ApplicationExporter;
     type AlertError = <ClientEngine as ClientHandshakeSteps>::AlertError;
 }
 
@@ -416,6 +421,7 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
         early_data: extensions.early_data,
     };
     assert_eq!(facts.early_data, EarlyDataOutcome::NotOffered);
+    let exporter = Arc::new(());
     handshake
         .interact_shared(&handle, |quic| {
             // Keep the one-use secrets and exporter until the corrected
@@ -432,8 +438,13 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
                 quic.window_state(CryptoLevel::OneRtt),
                 CryptoWindowState::Pending
             );
-            quic.complete_client(grant, finished.secrets, finished.exporter, facts.clone())
-                .unwrap();
+            quic.complete_client(
+                grant,
+                finished.secrets,
+                ApplicationExporter(Arc::clone(&exporter)),
+                facts.clone(),
+            )
+            .unwrap();
             assert_eq!(
                 quic.window_state(CryptoLevel::OneRtt),
                 CryptoWindowState::Open { capacity: post }
@@ -442,6 +453,10 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
         .unwrap();
     assert!(handshake.is_complete());
     assert_eq!(ready(handle.handshake_completed()).unwrap(), facts);
+    let held = ready(handle.exporter())
+        .unwrap()
+        .expect("the connection is open");
+    assert!(Arc::ptr_eq(&held.0, &exporter));
 
     let target = ServerTarget::from_host_name("example.com").unwrap();
     let mut reader = pin!(LentCall::<Host, _>::new(

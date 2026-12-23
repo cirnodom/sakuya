@@ -8,8 +8,7 @@ mod external;
 #[path = "common/handshake_native.rs"]
 mod fixtures;
 
-use kasen_handshake::{schedule::Exporter, server::targets::SelectedTarget};
-use nitori_crypto_aws_lc::AwsLcBackend;
+use kasen_handshake::server::targets::SelectedTarget;
 use sakuya_connection::v1::{
     Client, Server, Side,
     application_handles::connection::{ClientHandshakeFacts, ServerHandshakeFacts},
@@ -19,14 +18,15 @@ use sakuya_connection::v1::{
 
 struct Start;
 struct Target;
+struct ApplicationExporter;
 
 impl ClientHandshakeTypes for Start {
-    type Crypto = AwsLcBackend;
+    type Exporter = ApplicationExporter;
     type AlertError = !;
 }
 
 impl ServerHandshakeTypes for Start {
-    type Crypto = AwsLcBackend;
+    type Exporter = ApplicationExporter;
     type AlertError = !;
     type Target = Target;
 }
@@ -37,7 +37,7 @@ fn both_roles_accept_a_start_value_without_step_interfaces() {
     where
         S: Side
             + CommonSide<
-                Exporter = Exporter<AwsLcBackend>,
+                Exporter = ApplicationExporter,
                 AlertError = !,
                 HandshakeFacts = ClientHandshakeFacts,
             >,
@@ -48,7 +48,7 @@ fn both_roles_accept_a_start_value_without_step_interfaces() {
     where
         S: Side
             + CommonSide<
-                Exporter = Exporter<AwsLcBackend>,
+                Exporter = ApplicationExporter,
                 AlertError = !,
                 HandshakeFacts = ServerHandshakeFacts<Target>,
                 LayerSelection = SelectedTarget<Target>,

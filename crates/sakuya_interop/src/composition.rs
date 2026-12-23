@@ -38,6 +38,7 @@ use kasen_handshake::{
     extension::alpn::{ProtocolName, ProtocolNameList},
     key_log::{KeyLog, KeyLogLabel},
     message::{HelloRandom, MessageLimits, new_session_ticket::TicketLifetime},
+    schedule::Exporter,
     server::{
         choice::{GroupPreference, PreferenceTable},
         engine::{ServerHandshake, ServerHandshakeSettings, ServerHandshakeSteps},
@@ -190,13 +191,13 @@ sakuya_connection_defaults::host_choices!(impl for InteropChoices {
 });
 
 impl v1::common_choices::ServerHandshakeTypes for InteropChoices {
-    type Crypto = AwsLcBackend;
+    type Exporter = Exporter<AwsLcBackend>;
     type AlertError = <ServerEngine as ServerHandshakeSteps>::AlertError;
     type Target = <ServerEngine as ServerHandshakeSteps>::Target;
 }
 
 impl v1::common_choices::ClientHandshakeTypes for InteropChoices {
-    type Crypto = AwsLcBackend;
+    type Exporter = Exporter<AwsLcBackend>;
     type AlertError = <ClientEngine as ClientHandshakeSteps>::AlertError;
 }
 

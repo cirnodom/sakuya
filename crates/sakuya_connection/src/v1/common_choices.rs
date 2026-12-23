@@ -17,7 +17,6 @@ use bytes::Bytes;
 use kasen_handshake::{
     alert::CallsForAlert,
     client::engine::ClientHandshakeSteps,
-    crypto::TlsCrypto,
     engine::HandshakeError,
     extension::alpn::ProtocolName,
     schedule::Exporter,
@@ -156,19 +155,21 @@ pub type CloseCauseOf<T, L> = LocalCloseCause<
     <<T as ConnectionChoices>::Link as Link>::RecvError,
 >;
 
-/// Types a client handshake supplies to the connection, which uses them for
-/// the exporter and the original alert failure. A kasen engine has them; an
-/// application with a handshake of its own implements this on a type that
-/// names them.
+/// Types a client handshake supplies to the connection, which keeps the
+/// exporter for the application and uses the alert type for the original
+/// alert failure. A kasen engine has them; an application with a handshake of
+/// its own implements this on a type that names them.
 pub trait ClientHandshakeTypes {
-    /// The backend of the handshake exporter.
-    type Crypto: TlsCrypto;
+    /// The exporter the handshake gives when it completes. The connection
+    /// only keeps it and hands it to the application, so it need not come
+    /// from kasen's key schedule.
+    type Exporter: 'static;
     /// The handshake's typed failure that selects a TLS alert.
     type AlertError: CallsForAlert;
 }
 
-impl<E: ClientHandshakeSteps> ClientHandshakeTypes for E {
-    type Crypto = <E as ClientHandshakeSteps>::Crypto;
+impl<E: ClientHandshakeSteps<Crypto: 'static>> ClientHandshakeTypes for E {
+    type Exporter = Exporter<<E as ClientHandshakeSteps>::Crypto>;
     type AlertError = <E as ClientHandshakeSteps>::AlertError;
 }
 
@@ -176,16 +177,17 @@ impl<E: ClientHandshakeSteps> ClientHandshakeTypes for E {
 /// target is also part of the established layer's application state. As for
 /// [`ClientHandshakeTypes`], a kasen engine has them.
 pub trait ServerHandshakeTypes {
-    /// The backend of the handshake exporter.
-    type Crypto: TlsCrypto;
+    /// The exporter the handshake gives when it completes, as for
+    /// [`ClientHandshakeTypes::Exporter`].
+    type Exporter: 'static;
     /// The handshake's typed failure that selects a TLS alert.
     type AlertError: CallsForAlert;
     /// The target selected for this connection.
     type Target;
 }
 
-impl<E: ServerHandshakeSteps> ServerHandshakeTypes for E {
-    type Crypto = <E as ServerHandshakeSteps>::Crypto;
+impl<E: ServerHandshakeSteps<Crypto: 'static>> ServerHandshakeTypes for E {
+    type Exporter = Exporter<<E as ServerHandshakeSteps>::Crypto>;
     type AlertError = <E as ServerHandshakeSteps>::AlertError;
     type Target = <E as ServerHandshakeSteps>::Target;
 }
@@ -209,7 +211,7 @@ where
     Ti: 'static,
 {
     const ROLE: Role = Role::Server;
-    type Exporter = Exporter<H::Crypto>;
+    type Exporter = H::Exporter;
     type HandshakeFacts = ServerHandshakeFacts<H::Target>;
     type LayerSelection = SelectedTarget<H::Target>;
     type AlertError = H::AlertError;
@@ -237,7 +239,7 @@ where
     Rp: 'static,
 {
     const ROLE: Role = Role::Client;
-    type Exporter = Exporter<H::Crypto>;
+    type Exporter = H::Exporter;
     type HandshakeFacts = ClientHandshakeFacts;
     type LayerSelection = Option<ProtocolName<Bytes>>;
     type AlertError = H::AlertError;

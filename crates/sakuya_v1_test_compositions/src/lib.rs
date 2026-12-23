@@ -3,9 +3,7 @@
 use core::fmt::{Debug, Display};
 
 use bytes::Bytes;
-use kasen_handshake::{
-    extension::alpn::ProtocolName, schedule::Exporter, server::targets::SelectedTarget,
-};
+use kasen_handshake::{extension::alpn::ProtocolName, server::targets::SelectedTarget};
 use nitori_crypto::Random;
 use nitori_hetero::{List, sum::Sum};
 use sakuya_connection::{
@@ -313,7 +311,7 @@ pub trait ClientFamily:
     + V1Choices<Side = Client<Self::Handshake, Self::TokenSink, Self::RetryPolicy>>
     + V1Choices<
         Side: CommonSide<
-            Exporter = Exporter<<Self::Handshake as ClientHandshakeTypes>::Crypto>,
+            Exporter = <Self::Handshake as ClientHandshakeTypes>::Exporter,
             HandshakeFacts = ClientHandshakeFacts,
             LayerSelection = Option<ProtocolName<Bytes>>,
             AlertError = <Self::Handshake as ClientHandshakeTypes>::AlertError,
@@ -334,7 +332,7 @@ pub trait ClientFamily:
     >
 {
     /// The types of the client's handshake.
-    type Handshake: ClientHandshakeTypes<AlertError: 'static, Crypto: 'static> + 'static;
+    type Handshake: ClientHandshakeTypes<AlertError: 'static> + 'static;
     /// The client address token sink.
     type TokenSink: AddressTokenSink + 'static;
     /// The client retry policy.
@@ -343,14 +341,14 @@ pub trait ClientFamily:
 
 impl<T, H, Tk, Rp> ClientFamily for T
 where
-    H: ClientHandshakeTypes<AlertError: 'static, Crypto: 'static> + 'static,
+    H: ClientHandshakeTypes<AlertError: 'static> + 'static,
     Tk: AddressTokenSink + 'static,
     Rp: ClientRetryPolicy + 'static,
     T: V1Family + V1Choices<Side = Client<H, Tk, Rp>>,
     <T::Link as Link>::Peer: Sum + 'static,
     <T::Link as Link>::ConnectBesideError: Display,
     Client<H, Tk, Rp>: CommonSide<
-            Exporter = Exporter<<H as ClientHandshakeTypes>::Crypto>,
+            Exporter = <H as ClientHandshakeTypes>::Exporter,
             HandshakeFacts = ClientHandshakeFacts,
             LayerSelection = Option<ProtocolName<Bytes>>,
             AlertError = <H as ClientHandshakeTypes>::AlertError,
@@ -378,7 +376,7 @@ pub trait ServerFamily:
     + V1Choices<Side = Server<Self::Handshake, Self::Issuer>>
     + V1Choices<
         Side: CommonSide<
-            Exporter = Exporter<<Self::Handshake as ServerHandshakeTypes>::Crypto>,
+            Exporter = <Self::Handshake as ServerHandshakeTypes>::Exporter,
             HandshakeFacts = ServerHandshakeFacts<<Self::Handshake as ServerHandshakeTypes>::Target>,
             LayerSelection = SelectedTarget<<Self::Handshake as ServerHandshakeTypes>::Target>,
             AlertError = <Self::Handshake as ServerHandshakeTypes>::AlertError,
@@ -400,26 +398,18 @@ pub trait ServerFamily:
     >
 {
     /// The types of the server's handshake.
-    type Handshake: ServerHandshakeTypes<
-            AlertError: 'static,
-            Crypto: 'static,
-            Target: 'static,
-        > + 'static;
+    type Handshake: ServerHandshakeTypes<AlertError: 'static, Target: 'static> + 'static;
     /// The server address token issuer.
     type Issuer: ConnectionNewTokenIssuer<<Self::Link as Link>::Peer> + 'static;
 }
 
 impl<T, H, Ti> ServerFamily for T
 where
-    H: ServerHandshakeTypes<
-            AlertError: 'static,
-            Crypto: 'static,
-            Target: 'static,
-        > + 'static,
+    H: ServerHandshakeTypes<AlertError: 'static, Target: 'static> + 'static,
     T: V1Family + V1Choices<Side = Server<H, Ti>>,
     Ti: ConnectionNewTokenIssuer<<T::Link as Link>::Peer> + 'static,
     Server<H, Ti>: CommonSide<
-            Exporter = Exporter<<H as ServerHandshakeTypes>::Crypto>,
+            Exporter = <H as ServerHandshakeTypes>::Exporter,
             HandshakeFacts = ServerHandshakeFacts<<H as ServerHandshakeTypes>::Target>,
             LayerSelection = SelectedTarget<<H as ServerHandshakeTypes>::Target>,
             AlertError = <H as ServerHandshakeTypes>::AlertError,

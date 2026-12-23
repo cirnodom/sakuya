@@ -80,8 +80,9 @@ macro_rules! engine_handshake_types {
     ($host:ty $(, server $server:ty)? $(, client $client:ty)?) => {
         $(
             impl ::sakuya_connection::v1::common_choices::ServerHandshakeTypes for $host {
-                type Crypto =
-                    <$server as ::kasen_handshake::server::engine::ServerHandshakeSteps>::Crypto;
+                type Exporter = ::kasen_handshake::schedule::Exporter<
+                    <$server as ::kasen_handshake::server::engine::ServerHandshakeSteps>::Crypto,
+                >;
                 type AlertError =
                     <$server as ::kasen_handshake::server::engine::ServerHandshakeSteps>::AlertError;
                 type Target =
@@ -90,8 +91,9 @@ macro_rules! engine_handshake_types {
         )?
         $(
             impl ::sakuya_connection::v1::common_choices::ClientHandshakeTypes for $host {
-                type Crypto =
-                    <$client as ::kasen_handshake::client::engine::ClientHandshakeSteps>::Crypto;
+                type Exporter = ::kasen_handshake::schedule::Exporter<
+                    <$client as ::kasen_handshake::client::engine::ClientHandshakeSteps>::Crypto,
+                >;
                 type AlertError =
                     <$client as ::kasen_handshake::client::engine::ClientHandshakeSteps>::AlertError;
             }
