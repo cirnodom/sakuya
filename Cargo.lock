@@ -1460,6 +1460,7 @@ dependencies = [
  "nix",
  "rustix",
  "sakuya_link",
+ "sakuya_udp_macos",
  "snafu",
  "tokio",
 ]

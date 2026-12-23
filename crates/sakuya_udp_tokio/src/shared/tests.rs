@@ -478,10 +478,17 @@ fn ending_discards_pooled_and_unaccepted_datagrams_even_with_live_links() {
         // recreate a link after the queues have been drained.
         send(&from_stranger, b"late").await;
         let socket = shared.sockets.only();
-        within(poll_fn(|cx| socket.io.poll_recv_ready(cx)))
-            .await
-            .unwrap();
-        shared.receive_once(&socket.io).unwrap();
+        // The runtime may still take the socket for readable from before.
+        within(async {
+            loop {
+                poll_fn(|cx| socket.io.poll_recv_ready(cx)).await.unwrap();
+                match shared.receive_once(&socket.io) {
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    received => return received.unwrap(),
+                }
+            }
+        })
+        .await;
         assert!(matches!(
             within(server.connect(known.local_address())).await,
             Err(ConnectError::Ended {

@@ -91,7 +91,9 @@ pub enum UdpBindingScope {
         interface: Option<InterfaceSelector>,
     },
     /// The addresses of one interface, as they come and go. The binding ends
-    /// when the interface is gone.
+    /// when the interface is gone. It takes what arrives on that interface alone,
+    /// also on macOS, where the system would give it what arrives for these
+    /// addresses on others.
     Interface {
         /// The interface.
         interface: InterfaceSelector,
@@ -111,7 +113,8 @@ pub enum UdpBindingScope {
 pub struct UdpBindingRequest {
     /// The local addresses.
     pub scope: UdpBindingScope,
-    /// The local port; zero lets the system choose one.
+    /// The local port; zero lets the system choose one. On macOS, one below 1024
+    /// takes root.
     pub port: u16,
 }
 

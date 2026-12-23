@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(test, target_os = "macos"))]
+mod macos;
 
 use std::{
     io::IoSlice,
@@ -16,6 +18,12 @@ pub(crate) use self::linux::{
     ADDRESS_IN_USE, ADDRESS_NOT_AVAILABLE, BAD_SOCKET, ControlSpace, INTERFACE_GONE, IoSocket,
     LOOPBACK_TAKES_ITS_PREFIXES, MAX_GSO_BYTES, MAX_GSO_SEGMENTS, NetworkWatch, SocketRequest,
     failure, is_gone, open, open_sender,
+};
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::{
+    ADDRESS_IN_USE, ADDRESS_NOT_AVAILABLE, BAD_SOCKET, ControlSpace, INTERFACE_GONE, IoSocket,
+    LOOPBACK_TAKES_ITS_PREFIXES, MAX_GSO_BYTES, MAX_GSO_SEGMENTS, NetworkWatch, failure, open_at,
+    source_towards,
 };
 use crate::{driver::link_local, request::InterfaceIndex};
 

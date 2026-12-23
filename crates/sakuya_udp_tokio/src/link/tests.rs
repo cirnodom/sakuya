@@ -498,8 +498,8 @@ fn dropped_probing_future_restores_paused_and_allows_subsequent_probe() {
     assert_eq!(gso_state(&entry), LinkGsoState::Enabled);
 }
 
-// Windows sends to port 0 as to any other.
-#[cfg(not(windows))]
+// Other systems send to port 0 as to any other.
+#[cfg(target_os = "linux")]
 #[test]
 fn non_gso_refusal_during_probe_restores_paused_without_escalating_backoff() {
     run(async {

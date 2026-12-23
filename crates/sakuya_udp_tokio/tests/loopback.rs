@@ -1,6 +1,6 @@
 //! UDP links between sockets on the loopback interfaces.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use core::{
     future::Future,
@@ -62,7 +62,7 @@ fn bind_with(address: SocketAddr, config: UdpBindingConfig) -> Binding {
         .expect("a loopback socket binds")
 }
 
-/// A binding of every address of the host, on an IPv6 socket.
+/// A binding of every address of the host.
 fn bind_host() -> Binding {
     driver()
         .bind(
@@ -558,14 +558,14 @@ fn a_datagram_the_kernel_refuses_for_its_peer_leaves_gso_and_ecn_on() {
         ];
 
         // Linux refuses to send to port 0 with EINVAL, as it refuses GSO or
-        // ECN it cannot do. Windows sends there as to any other port.
+        // ECN it cannot do. Other systems send there as to any other port.
         let nowhere = within(client.connect(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
             .await
             .unwrap();
         let refused = within(nowhere.send(&batch)).await;
         assert_eq!(
             matches!(refused, Err(SendDatagramError::Refused { .. })),
-            !cfg!(windows),
+            cfg!(target_os = "linux"),
             "{refused:?}"
         );
         assert!(nowhere.may_mark_ecn());

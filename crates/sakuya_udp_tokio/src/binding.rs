@@ -99,7 +99,8 @@ pub enum BindingEndedError {
     },
     /// The one address the binding covers left its interface. Linux takes the
     /// IPv6 addresses from an interface that is taken down, and leaves the
-    /// IPv4 ones.
+    /// IPv4 ones. macOS reports the IPv4 ones as gone then, and leaves the
+    /// IPv6 ones; it also does so when an IPv4 address is set again as it was.
     #[snafu(display("the binding ended because {address} left its interface"))]
     AddressGone {
         /// The address.
@@ -156,10 +157,10 @@ pub enum ConnectError {
 /// interface is disconnected, only the links on it end.
 ///
 /// It has one socket that receives, except that a binding of the whole host has
-/// one on each interface
-/// ([`UdpLinkDriver::bind`](crate::UdpLinkDriver::bind)). An interface where
-/// that could not be opened neither receives nor sends, and the binding goes on
-/// without it.
+/// one on each interface, and that on macOS every binding has one for each address
+/// ([`UdpLinkDriver::bind`](crate::UdpLinkDriver::bind)). An interface or address
+/// where that could not be opened neither receives nor sends, and the binding goes
+/// on without it.
 ///
 /// A socket does not fragment: IPv4 datagrams carry DF and IPv6 ones are
 /// not fragmented locally, and neither follows the path MTU the kernel
@@ -167,7 +168,8 @@ pub enum ConnectError {
 /// it sends (turning marking off for the binding if an unmarked send goes
 /// through after a refusal), and batches with GSO and GRO when the kernel
 /// can; GSO fallback applies per [`UdpLink`], which probes GSO again after a
-/// cooldown and enough successful single-datagram sends. Linux only.
+/// cooldown and enough successful single-datagram sends. macOS has neither GSO nor
+/// GRO.
 pub struct UdpBinding<C: MonotonicClock + 'static> {
     shared: Arc<Shared<C>>,
     interface: Option<BoundInterface>,

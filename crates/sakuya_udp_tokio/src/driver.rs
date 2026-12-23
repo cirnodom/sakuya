@@ -245,7 +245,7 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     ///
     /// # A socket for each interface
     ///
-    /// A binding of the whole host has a socket on each interface, loopback
+    /// On Linux, a binding of the whole host has a socket on each interface, loopback
     /// ones included, all on one port, and each receives and sends for its
     /// interface. Those for the interfaces there are open here, and the binding
     /// fails if one cannot be opened: because another program has the port on
@@ -272,6 +272,25 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     /// of those for the interfaces there are cannot be opened; the one for an
     /// interface that comes later is opened by the first send that needs it,
     /// with the same limit on low ports.
+    ///
+    /// # A socket for each address on macOS
+    ///
+    /// macOS does not keep a socket to an interface as Linux does, so there a
+    /// binding has a socket at each address it covers, all on one port. The
+    /// addresses that come and go get and lose theirs as interfaces do above, but
+    /// one that the system still checks for duplicates is tried again every
+    /// second.
+    ///
+    /// A binding with a given port, of the whole host or of one interface, fails
+    /// with [`PortInUse`](BindError::PortInUse) if any of its addresses has the
+    /// port taken at that moment. Where it is taken at an address that comes later,
+    /// the binding only does without that address. An address that two interfaces
+    /// have at the same time has one socket, so of two bindings with the same port,
+    /// one of each interface, the second finds the port in use.
+    ///
+    /// Such a socket sends through the interface that has its address, and through
+    /// no other. It receives what is sent to its address on whichever interface it
+    /// arrives; a binding of one interface drops what arrives on another.
     ///
     /// # Binding a port again
     ///

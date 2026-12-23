@@ -8,7 +8,8 @@
 //!
 //! A [`UdpBinding`] is one UDP socket, or, for the whole host, one on each
 //! interface, all on the same port, which it opens and closes as interfaces
-//! come and go ([`UdpLinkDriver::bind`]). It takes new links as datagrams from
+//! come and go; on macOS it has one for each address ([`UdpLinkDriver::bind`]).
+//! It takes new links as datagrams from
 //! new peers arrive ([`AcceptingLinkBinding`](sakuya_link::AcceptingLinkBinding))
 //! and sets up links to the peers it is asked to reach
 //! ([`ConnectingLinkBinding`](sakuya_link::ConnectingLinkBinding)); each
@@ -60,48 +61,81 @@
 //! accepted is copied into an allocation of its own size, so links that
 //! wait pin no buffer.
 //!
-//! Only Linux is supported: on other targets the crate is empty. A binding of
-//! an interface or of the whole host takes Linux 5.7, or `CAP_NET_RAW`
+//! Linux and macOS are supported: on other targets the crate is empty. A binding
+//! of an interface or of the whole host takes Linux 5.7, or `CAP_NET_RAW`
 //! ([`BindError::InterfaceNotPermitted`]).
+//!
+//! # macOS
+//!
+//! It takes macOS 15 or later. What is different there:
+//!
+//! - A binding has a socket for each address it covers, and only what it sends is
+//!   kept to an interface ([`UdpLinkDriver::bind`]).
+//! - A port below 1024 takes root, because each socket is bound to a specific
+//!   address: [`BindError::Bind`] says that permission was denied.
+//! - There is no GSO or GRO: each send carries one datagram
+//!   ([`SendAcceptance`](sakuya_link::SendAcceptance)).
+//! - An IPv4 address of one interface does not reach one of another interface of
+//!   the same host. That concerns a binding of one address or one interface, and
+//!   links made [beside](sakuya_link::Link::connect_beside) others. A binding of
+//!   the whole host sends to such a peer from the peer's own address.
+//! - From an IPv6 address on `lo0` nothing can be sent to other hosts, although
+//!   what they send to it arrives: the first send of such a link reports
+//!   [`SendDatagramError::Refused`].
+//! - An interface whose cable is unplugged keeps its addresses and routes, so links
+//!   can still be made on it. Nothing arrives there, and it takes the timeouts of
+//!   the layers above to notice.
+//! - In the App Sandbox the system does not tell that an interface was
+//!   disconnected. The links on it then last until the interface is down or its
+//!   addresses are gone, or until a timeout above them. Nor does it tell there of
+//!   an IPv4 address added or removed beside another of its network: a binding has
+//!   a socket at the new one only after another change, and the links of the
+//!   removed one end when they send.
+//!
+//! Disconnecting an interface was tested with virtual interfaces, not by pulling a
+//! cable.
 
-#![cfg_attr(target_os = "linux", feature(impl_trait_in_assoc_type))]
+#![cfg_attr(
+    any(target_os = "linux", target_os = "macos"),
+    feature(impl_trait_in_assoc_type)
+)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod binding;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod demux;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod driver;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod egress;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod end;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod gso;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod link;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod network;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod receive_pool;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod request;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod shared;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod sockets;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod sys;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use binding::{BindingEndedError, ConnectError, UdpBinding, UdpBindingConfig};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use driver::{BindError, BoundInterface, ReadInterfacesError, UdpLinkDriver};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use link::{LinkEndedError, SendDatagramError, SocketFailedError, UdpLentPayload, UdpLink};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use request::{
     InterfaceIndex, InterfaceSelector, IpVersions, UdpBindingRequest, UdpBindingScope,
 };
