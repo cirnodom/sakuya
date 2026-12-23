@@ -15,7 +15,7 @@ use crate::{
     network::{Interfaces, Network, Tie},
     request::{InterfaceIndex, InterfaceSelector, IpVersions, UdpBindingRequest, UdpBindingScope},
     shared::{Shared, lock},
-    sockets::{Places, Sockets},
+    sockets::{PORT_ATTEMPTS, Places, Sockets},
     sys,
 };
 
@@ -63,6 +63,7 @@ pub enum BindError {
     },
     /// Another binding of this driver may cover the same address and port.
     /// One that has ended does so until it and all its links are dropped.
+    /// For a request with port 0, this was so on every port the system chose.
     #[snafu(display("another binding of the driver covers port {port} there"))]
     Overlap {
         /// The other binding.
@@ -330,18 +331,16 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
 
         let mut bindings = lock(&self.bindings);
         bindings.retain(|bound| bound.shared.strong_count() > 0);
-        if let Some(other) = bindings
-            .iter()
-            .find(|bound| bound.port == port && bound.coverage.overlaps(&coverage))
-        {
-            return OverlapSnafu {
-                binding: other.id.clone(),
-                port,
-            }
-            .fail();
-        }
-        let sockets = Sockets::open(&coverage, port, &places)?;
-        let port = sockets.bound.port();
+        let overlapping = |port| {
+            bindings
+                .iter()
+                .find(|bound| bound.port == port && bound.coverage.overlaps(&coverage))
+                .map(|bound| bound.id.clone())
+        };
+        let (port, sockets) = open_apart(port, overlapping, |port| {
+            let sockets = Sockets::open(&coverage, port, &places)?;
+            Ok((sockets.bound.port(), sockets))
+        })?;
         let (tie, versions) = (coverage.tie, coverage.versions);
         let shared = Arc::new(Shared::new(
             sockets,
@@ -372,6 +371,38 @@ pub struct BoundInterface {
     pub index: InterfaceIndex,
     /// The name it had when the binding was made.
     pub name: String,
+}
+
+/// Has `open` open sockets on `port`, or for 0 on one that the system chooses, and
+/// gives them with their port. `overlapping` says which other binding is in the way on
+/// a port.
+///
+/// The system can choose the port of such a binding: that one may be without a socket
+/// at an address that both cover.
+fn open_apart<T>(
+    port: u16,
+    overlapping: impl Fn(u16) -> Option<BindingId>,
+    open: impl Fn(u16) -> Result<(u16, T), BindError>,
+) -> Result<(u16, T), BindError> {
+    if port != 0 {
+        return match overlapping(port) {
+            Some(binding) => OverlapSnafu { binding, port }.fail(),
+            None => open(port),
+        };
+    }
+    // They stay open until another port is found, so that the system does not choose
+    // theirs again. A binding that covers no address yet has none to keep open.
+    let mut in_the_way = Vec::new();
+    loop {
+        let (port, sockets) = open(0)?;
+        let Some(binding) = overlapping(port) else {
+            return Ok((port, sockets));
+        };
+        in_the_way.push(sockets);
+        if in_the_way.len() == PORT_ATTEMPTS {
+            return OverlapSnafu { binding, port }.fail();
+        }
+    }
 }
 
 /// What `scope` comes to on `interfaces`.

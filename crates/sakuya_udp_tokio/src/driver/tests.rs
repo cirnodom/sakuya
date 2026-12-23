@@ -1,5 +1,7 @@
 //! What requests come to, and which of them overlap.
 
+use core::cell::{Cell, RefCell};
+
 use super::*;
 use crate::network::{InterfaceAddress, InterfaceFacts, Update};
 
@@ -151,4 +153,67 @@ fn requests_overlap_when_they_may_cover_the_same_address() {
         assert_eq!(first.overlaps(&second), overlap, "{a:?} and {b:?}");
         assert_eq!(second.overlaps(&first), overlap, "{b:?} and {a:?}");
     }
+}
+
+/// Sockets on a port, which is free again once they are dropped.
+struct OnPort<'a> {
+    port: u16,
+    open: &'a RefCell<Vec<u16>>,
+}
+
+impl Drop for OnPort<'_> {
+    fn drop(&mut self) {
+        self.open.borrow_mut().retain(|port| *port != self.port);
+    }
+}
+
+#[test]
+fn a_binding_on_any_port_gets_none_of_an_overlapping_one() {
+    let other = BindingId::new();
+    let open = RefCell::new(Vec::new());
+    // The system chooses the lowest free port, and does not know of the other
+    // binding on the first two.
+    let choose = |port| {
+        assert_eq!(port, 0);
+        let port = (5001..).find(|port| !open.borrow().contains(port)).unwrap();
+        open.borrow_mut().push(port);
+        Ok((port, OnPort { port, open: &open }))
+    };
+    let overlapping = |port| (port <= 5002).then(|| other.clone());
+    let (port, sockets) = open_apart(0, overlapping, choose).unwrap();
+    assert_eq!((port, sockets.port), (5003, 5003));
+    // The others are closed.
+    assert_eq!(*open.borrow(), [5003]);
+}
+
+#[test]
+fn a_binding_with_an_overlapping_one_on_every_port_is_refused() {
+    let other = BindingId::new();
+    let opened = Cell::new(0);
+    let choose = |_| {
+        opened.set(opened.get() + 1);
+        Ok((5000 + opened.get(), ()))
+    };
+    let result = open_apart(0, |_| Some(other.clone()), choose);
+    let last = 5000 + opened.get();
+    assert!(
+        matches!(&result, Err(BindError::Overlap { binding, port }) if *binding == other && *port == last),
+        "{result:?}"
+    );
+    assert_eq!(usize::from(opened.get()), PORT_ATTEMPTS);
+}
+
+#[test]
+fn a_given_port_of_an_overlapping_binding_is_not_opened() {
+    let other = BindingId::new();
+    let overlapping = |port| (port == 5001).then(|| other.clone());
+    let refused = open_apart(5001, overlapping, |_| -> Result<(u16, ()), BindError> {
+        unreachable!("the port is not opened")
+    });
+    assert!(matches!(
+        refused,
+        Err(BindError::Overlap { port: 5001, .. })
+    ));
+    let opened = open_apart(5002, overlapping, |port| Ok((port, ())));
+    assert_eq!(opened.unwrap().0, 5002);
 }

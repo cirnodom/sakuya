@@ -33,11 +33,11 @@ use crate::{
     sys::{IoSocket, Opened, SendLimits},
 };
 
-/// How often a binding with several sockets looks for another port when the
-/// system chose one that is taken for a further one of them. The system chooses
-/// the port for the first socket only, and another program can have it on one
-/// interface or address alone.
-const PORT_ATTEMPTS: usize = 16;
+/// How often a binding looks for another port when the system chose one that does
+/// not do for it: it is taken for a further socket of the binding, as the system
+/// chooses the port for the first one only, and another program can have it on one
+/// interface or address alone; or another binding of the driver covers it.
+pub(crate) const PORT_ATTEMPTS: usize = 16;
 
 /// How long after a socket could not be opened it is tried again, while nothing
 /// changes on the network: another program may release the port, or this process
