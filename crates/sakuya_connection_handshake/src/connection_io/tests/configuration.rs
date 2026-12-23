@@ -7,7 +7,9 @@ use std::{
 };
 
 use kasen_handshake::{
-    engine::CryptoLevel, handshake::RunHandshakeError, message::MessageLimits,
+    engine::{CryptoLevel, HandshakeError},
+    handshake::RunHandshakeError,
+    message::MessageLimits,
     server::handshake::ServerHandshakeConfigurationError,
 };
 use nitori_crypto::NamedGroup;
@@ -15,12 +17,12 @@ use sakuya_connection::{
     prelude::*,
     v1::{
         crypto::{CryptoReceiveCapacities, HandshakeWindow, InitialWindow},
-        handshake::transport::Transport as _,
+        handshake::{HandshakeAccessError, transport::Transport as _},
     },
 };
 
 use super::{
-    super::{HandshakeIo, ReceiveWindowError},
+    super::{HandshakeConnectionError, HandshakeIo, ReceiveWindowError},
     fixtures::{
         client_capacities, client_tickets, poll_now, server_capacities, server_tickets, tls_clock,
     },
@@ -111,6 +113,40 @@ fn a_server_completes_once_its_windows_are_corrected() {
             && poll_now(world.client.handle.handshake_completed()).is_ready()
     });
     assert!(matches!(world.server_task.output, Some(Ok(()))));
+}
+
+/// It is not a mistake to correct: the connection takes nothing more, and its
+/// driver is still to write the reason.
+#[test]
+fn a_handshake_given_up_before_the_start_does_not_come_back() {
+    reset();
+    let clock = tls_clock();
+    let (mut server, io) = start_server(server_capacities(), Vec::new(), ServerStart::default());
+    let config = server_configuration(
+        &clock,
+        server_tickets(&clock),
+        NamedGroup::X25519,
+        Arc::default(),
+    );
+    let mut handshake = io.into_handshake();
+    handshake.abandon();
+    let access = TestAccess::new(HandshakeIo::new(handshake), server.handle.clone());
+    let Poll::Ready(Err(RunHandshakeError::Handshake { source })) =
+        poll_now(kasen_handshake::server::handshake(access, config))
+    else {
+        panic!("the server's handshake was given up");
+    };
+    assert!(matches!(
+        source,
+        HandshakeError::Transport {
+            source: HandshakeConnectionError::Access {
+                source: HandshakeAccessError::Closed
+            }
+        }
+    ));
+    assert!(poll_now(server.handle.closed()).is_pending());
+    server.poll();
+    assert!(poll_now(server.handle.closed()).is_ready());
 }
 
 #[test]

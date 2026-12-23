@@ -267,15 +267,11 @@ where
         driver: &mut ConnectionDriver<C>,
         op: impl for<'a, 'v> FnOnce(&mut Interaction<'a, 'v, T, P, Q>) -> R,
     ) -> Result<R, HandshakeAccessError> {
-        if !self.owner.matches(driver) {
-            return Err(if self.owner.driver_gone() {
-                HandshakeAccessError::Closed
-            } else {
-                HandshakeAccessError::DifferentConnection
-            });
-        }
-        if self.owner.abandoned() {
+        if self.owner.abandoned() || self.owner.driver_gone() {
             return Err(HandshakeAccessError::Closed);
+        }
+        if !self.owner.matches(driver) {
+            return Err(HandshakeAccessError::DifferentConnection);
         }
         let mut change = None;
         let result = driver

@@ -230,7 +230,7 @@ fn another_connection_is_told_and_left_alone() {
                 source: HandshakeAccessError::DifferentConnection
             })
         );
-        let error = visit(&mut io, &other, reach, |view| {
+        let error = visit(&mut io, &other, reach, |mut view| {
             assert!(view.closed().is_none());
             write(view).unwrap_err()
         });
@@ -249,7 +249,8 @@ fn another_connection_is_told_and_left_alone() {
         });
         let mut client = client;
         client.poll();
-        let CloseReason::Local(cause) = reason(visit(&mut io, &other, reach, |view| view.closed()))
+        let CloseReason::Local(cause) =
+            reason(visit(&mut io, &other, reach, |mut view| view.closed()))
         else {
             panic!("this endpoint gave its handshake up");
         };
@@ -299,7 +300,7 @@ fn an_operation_out_of_order_does_not_close_the_connection() {
             <Client as ClientConnection<AwsLcBackend, ClientAlert>>::reject_early_data(view)
         });
         assert!(matches!(error, Err(HandshakeConnectionError::OutOfOrder)));
-        assert!(visit(&mut io, &client, reach, |view| view.closed()).is_none());
+        assert!(visit(&mut io, &client, reach, |mut view| view.closed()).is_none());
         assert!(poll_now(client.handle.closed()).is_pending());
     }
 }
@@ -317,7 +318,7 @@ fn a_protocol_violation_closes_the_connection_at_once() {
             );
         });
         let CloseReason::Local(cause) =
-            reason(visit(&mut io, &client, reach, |view| view.closed()))
+            reason(visit(&mut io, &client, reach, |mut view| view.closed()))
         else {
             panic!("this endpoint closed the connection");
         };

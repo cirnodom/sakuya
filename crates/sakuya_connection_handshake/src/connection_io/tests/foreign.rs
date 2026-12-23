@@ -54,7 +54,7 @@ fn another_connection_that_closed_is_told_apart_while_the_own_driver_runs() {
         let (other, _other_io) = start_client(client_capacities());
         other.handle.close(AppClose(3));
         let mut cx = Context::from_waker(Waker::noop());
-        assert!(visit(&mut io, &other, reach, |view| view.closed()).is_none());
+        assert!(visit(&mut io, &other, reach, |mut view| view.closed()).is_none());
         assert!(
             visit(&mut io, &other, reach, |view| view
                 .get_mut()
@@ -90,7 +90,7 @@ fn reasons_seen_with(
         Poll::Pending => panic!("the wait ended with the connection"),
     };
     [
-        visit(io, other, reach, |view| view.closed()),
+        visit(io, other, reach, |mut view| view.closed()),
         visit(io, other, reach, |view| write(view).err()),
         ended(visit(io, other, reach, |view| read(view, &mut cx))),
         ended(visit(io, other, reach, |view| {

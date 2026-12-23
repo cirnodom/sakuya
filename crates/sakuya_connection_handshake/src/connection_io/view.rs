@@ -122,11 +122,22 @@ impl<'v, C: HandshakeConnection> HandshakeView<'v, C> {
         }
     }
 
-    /// The connection's error once it has a reason to close, whoever gave it.
+    /// The connection's error once it takes no more operations: it has a
+    /// reason to close, whoever gave it, or the handshake was given up and its
+    /// driver is still to write that reason.
     ///
     /// The reason is read from the handshake, so it is that of the handshake's
     /// own connection also when the view was made with another one.
-    pub(crate) fn closed(&self) -> Option<HandshakeConnectionErrorOf<C>> {
+    pub(crate) fn closed(&mut self) -> Option<HandshakeConnectionErrorOf<C>> {
+        self.close_reason().or_else(|| {
+            let access = self.interact(|_| ());
+            (access == Err(HandshakeAccessError::Closed))
+                .then(|| self.access_error(HandshakeAccessError::Closed))
+        })
+    }
+
+    /// The error with the reason to close, once one is written.
+    fn close_reason(&self) -> Option<HandshakeConnectionErrorOf<C>> {
         self.io
             .handshake
             .close_reason()
@@ -153,7 +164,7 @@ impl<'v, C: HandshakeConnection> HandshakeView<'v, C> {
     /// The error of a connection that cannot be used for `source`: the reason
     /// it closed for, when it has one.
     fn access_error(&self, source: HandshakeAccessError) -> HandshakeConnectionErrorOf<C> {
-        self.closed()
+        self.close_reason()
             .unwrap_or(HandshakeConnectionError::Access { source })
     }
 
