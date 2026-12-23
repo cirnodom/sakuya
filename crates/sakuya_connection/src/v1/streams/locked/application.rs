@@ -365,16 +365,18 @@ where
         }
     }
 
-    /// One poll of [`StreamWrite::all_acknowledged`].
+    /// One poll of [`StreamWrite::all_acknowledged`], with `registration`
+    /// empty.
     pub(super) fn poll_all_acknowledged(
         &mut self,
+        registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
         let mut end = self.part.lock();
         if let Some(marked) = self.shared.panic_end() {
             return Poll::Ready(Err(LayerEndedError::new(marked.clone()).into()));
         }
-        end.poll_all_acknowledged(cx.waker())
+        end.poll_all_acknowledged(registration, cx.waker())
     }
 
     /// One poll of a wait for the reliable part to be acknowledged, with
@@ -869,7 +871,14 @@ where
     }
 
     fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
-        poll_fn(|cx| self.access().poll_all_acknowledged(cx))
+        let mut registration = None;
+        poll_fn(move |cx| {
+            // dropped under no lock of the set
+            let earlier = registration.take();
+            let polled = self.access().poll_all_acknowledged(&mut registration, cx);
+            drop(earlier);
+            polled
+        })
     }
 }
 

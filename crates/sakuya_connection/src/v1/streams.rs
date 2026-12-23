@@ -604,8 +604,9 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
     ) -> Poll<Result<(), FlushError<Lc>>>;
 
     /// Whether every byte and the FIN of the sending part of `held` were
-    /// acknowledged; `Pending` with the waker of `cx` kept while they are
-    /// not. It changes no intent.
+    /// acknowledged; `Pending` while they are not, with the waker of `cx`
+    /// registered in `registration`, which is empty when this is called. It
+    /// changes no intent.
     ///
     /// # Errors
     ///
@@ -615,6 +616,7 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
     fn poll_all_acknowledged(
         &mut self,
         held: &StreamWriterCredential,
+        registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>>;
 

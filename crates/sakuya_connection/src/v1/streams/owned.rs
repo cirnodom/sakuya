@@ -1594,10 +1594,11 @@ where
     fn poll_all_acknowledged(
         &mut self,
         held: &StreamWriterCredential,
+        registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
         match self.held_sending(held.stream_id()) {
-            Ok(end) => end.poll_all_acknowledged(cx.waker()),
+            Ok(end) => end.poll_all_acknowledged(registration, cx.waker()),
             Err(ended) => Poll::Ready(Err(ended.into())),
         }
     }

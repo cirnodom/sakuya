@@ -55,7 +55,7 @@ pub(in crate::v1::streams) struct WriterWakes {
     ended: Vec<SharedWait>,
     /// The waits for what the streams share that are only let go.
     released: Vec<SharedWait>,
-    /// Those who wait for the reliable part to be acknowledged, woken.
+    /// Those who wait for an acknowledgment, woken.
     registered: SmallVec<[WakerRegistry; 1]>,
     /// Whether bytes of the send buffer budget were given back.
     pub(super) budget_released: bool,

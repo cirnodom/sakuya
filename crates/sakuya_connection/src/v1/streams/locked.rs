@@ -1353,10 +1353,14 @@ where
     fn poll_all_acknowledged(
         &mut self,
         held: &StreamWriterCredential,
+        registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
         match self.shared.held_sending(held.stream_id()) {
-            Some(part) => self.shared.sending_access(&part).poll_all_acknowledged(cx),
+            Some(part) => self
+                .shared
+                .sending_access(&part)
+                .poll_all_acknowledged(registration, cx),
             None => Poll::Ready(Err(held_part_gone(Some(held.stream_id())).into())),
         }
     }

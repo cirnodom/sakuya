@@ -757,6 +757,7 @@ fn a_reclaimed_stream_keeps_its_last_results_for_its_holders() {
     assert!(matches!(
         lent(&mut set).poll_all_acknowledged(
             &StreamWriterCredential::new(id(1)),
+            &mut None,
             &mut Context::from_waker(Waker::noop()),
         ),
         Poll::Ready(Ok(()))

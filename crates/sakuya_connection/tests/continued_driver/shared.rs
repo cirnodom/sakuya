@@ -378,7 +378,7 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
             let ack = client
                 .with_stream_access(|access| {
                     access.with_writer(&local_writer, |set, _, credential| {
-                    locked_stream!(poll_all_acknowledged []; set, credential, &mut cx)
+                    locked_stream!(poll_all_acknowledged []; set, credential, &mut None, &mut cx)
                 }).unwrap()
                 })
                 .unwrap();

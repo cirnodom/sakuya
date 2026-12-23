@@ -365,6 +365,29 @@ fn dropping_the_driving_future_ends_the_waits_as_aborted() {
 }
 
 #[test]
+fn dropped_waits_for_acknowledgment_leave_no_waker() {
+    with_native_handshake(|server, _, _, _| {
+        let shared = Shared::new(server);
+        let (_handle, layer) = handle_and_layer(&shared);
+        let (mut writer, _reader) = layer.try_open_bi().expect("the client allows a stream");
+        writer.close().expect("open");
+        let kept: Vec<_> = (0..1000)
+            .map(|_| {
+                let mut wait = Waiting::new(writer.all_acknowledged());
+                assert!(wait.poll().is_pending());
+                wait.wakes
+            })
+            .filter(|wakes| Arc::strong_count(wakes) > 1)
+            .collect();
+        assert_eq!(
+            kept.len(),
+            0,
+            "the stream keeps the wakers of dropped waits"
+        );
+    });
+}
+
+#[test]
 fn a_panic_ends_the_waits_on_the_handles_and_on_a_stream() {
     with_native_handshake(|server, _, _, outer| {
         let shared = Shared::new(server);

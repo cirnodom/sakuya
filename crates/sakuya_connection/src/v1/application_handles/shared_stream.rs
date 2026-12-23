@@ -1169,9 +1169,15 @@ where
     }
 
     fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
-        poll_fn(|cx| {
-            self.with_held(|set, _, held| set.poll_all_acknowledged(held, cx))
-                .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+        let mut registration = None;
+        poll_fn(move |cx| {
+            // dropped while nothing is borrowed
+            let earlier = registration.take();
+            let polled = self
+                .with_held(|set, _, held| set.poll_all_acknowledged(held, &mut registration, cx))
+                .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())));
+            drop(earlier);
+            polled
         })
     }
 }

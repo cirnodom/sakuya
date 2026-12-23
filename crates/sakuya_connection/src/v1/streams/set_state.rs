@@ -328,7 +328,7 @@ impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
         // each has its waker among the writer's too
         wakes.release_shared(self.shared_waits.drain(..));
         wakes.wake(&mut self.writer);
-        wakes.wake_registered(self.reliable_waits.take());
+        wakes.wake_registered(self.acknowledgment_waits.take());
     }
 
     /// End the sending as the application asks, with `end`, and have the
@@ -417,9 +417,9 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) reset_written: Option<Rs::Local>,
     pub(super) reset_frame: EndFrameDelivery,
     pub(super) writer: PartWaiters,
-    /// Who waits for the reliable part to be acknowledged, each until its
-    /// registration is dropped; made with the first of them.
-    reliable_waits: Option<WakerRegistry>,
+    /// Who waits for the stream, or its reliable part, to be acknowledged,
+    /// each until its registration is dropped; made with the first of them.
+    acknowledgment_waits: Option<WakerRegistry>,
     shared_waits: Vec<SharedWait>,
     /// Whether the writers were woken for the end of the stream's sending.
     end_told: bool,
@@ -440,7 +440,7 @@ where
             reset_written: None,
             reset_frame: EndFrameDelivery::NotSent,
             writer: PartWaiters::new(),
-            reliable_waits: None,
+            acknowledgment_waits: None,
             shared_waits: Vec::new(),
             end_told: false,
             budget_wake_pending: false,
@@ -1606,11 +1606,12 @@ where
     }
 
     /// One poll of a wait for every byte and the FIN to be acknowledged:
-    /// keeps `waker` while they are not, for the acknowledgment, the
-    /// STOP_SENDING, a reset through another share or the layer's end that wakes
-    /// it.
+    /// while they are not, `waker` is registered in `registration`, which
+    /// must be empty, for the acknowledgment, the STOP_SENDING, a reset
+    /// through another share or the layer's end that wakes it.
     pub(super) fn poll_all_acknowledged(
         &mut self,
+        registration: &mut Option<WakerRegistration>,
         waker: &Waker,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
         // A reset that keeps a reliable size ends in "Data Recvd" too, once
@@ -1627,8 +1628,20 @@ where
             Err(FlushError::Reset { source }) => return Poll::Ready(Err(source.into())),
             Ok(()) => {}
         }
-        keep_part_waiter(&mut self.writer, waker);
+        self.wait_for_acknowledgment(registration, waker);
         Poll::Pending
+    }
+
+    /// Have `waker` woken, until `registration` is dropped, when what was
+    /// acknowledged or how the sending ends may have changed.
+    fn wait_for_acknowledgment(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+    ) {
+        debug_assert!(registration.is_none(), "dropped under the part's lock");
+        let waits = self.acknowledgment_waits.get_or_insert_default();
+        *registration = Some(waits.register(waker));
     }
 
     /// One poll of a wait for the reliable part of the stream and the frame
@@ -1654,9 +1667,7 @@ where
         if let Err(FlushError::LayerEnded { source }) = self.sender.flush() {
             return Poll::Ready(Err(source));
         }
-        debug_assert!(registration.is_none(), "dropped under the part's lock");
-        let waits = self.reliable_waits.get_or_insert_default();
-        *registration = Some(waits.register(waker));
+        self.wait_for_acknowledgment(registration, waker);
         Poll::Pending
     }
 

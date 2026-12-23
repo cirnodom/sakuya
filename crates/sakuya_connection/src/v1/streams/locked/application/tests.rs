@@ -1353,6 +1353,7 @@ fn a_set_without_events_reclaims_as_one_with_them() {
 
 mod abort_reading;
 mod accepting;
+mod acknowledged;
 mod data_blocked;
 mod local_end;
 mod read_write;

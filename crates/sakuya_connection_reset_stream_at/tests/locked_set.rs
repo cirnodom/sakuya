@@ -631,7 +631,7 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
     lent(&mut set).on_frame_delivered(&mut publisher(), summary(6));
     assert_eq!(sending.get(), Some(SendStreamState::DataSent));
     assert!(matches!(
-        lent(&mut set).poll_all_acknowledged(&writer, &mut context()),
+        lent(&mut set).poll_all_acknowledged(&writer, &mut None, &mut context()),
         Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
     ));
     assert_eq!(
@@ -647,7 +647,7 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
     // all that was written
     assert_eq!(sending.get(), Some(SendStreamState::DataRecvd));
     assert!(matches!(
-        lent(&mut set).poll_all_acknowledged(&writer, &mut context()),
+        lent(&mut set).poll_all_acknowledged(&writer, &mut None, &mut context()),
         Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
     ));
 }

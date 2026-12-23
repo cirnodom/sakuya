@@ -145,7 +145,7 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
                     let set =
                         ViewField::<DriverStreamSetOf<ClientChoices, Parts>>::into_field(view)
                             .streams_mut();
-                    stream_set!(ClientChoices, poll_all_acknowledged []; set, &writer, cx)
+                    stream_set!(ClientChoices, poll_all_acknowledged []; set, &writer, &mut None, cx)
                 })
                 .unwrap()
                 .expect("the client has an established layer")
