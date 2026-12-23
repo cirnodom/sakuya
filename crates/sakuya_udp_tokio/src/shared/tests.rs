@@ -4,7 +4,7 @@ use core::{
     future::{Future, poll_fn},
     net::{Ipv4Addr, SocketAddr},
     pin::{Pin, pin},
-    task::{Context, Waker},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 use std::{
@@ -18,6 +18,7 @@ use std::{
     task::Wake,
 };
 
+use nitori_clock::MonotonicClock;
 use nitori_clock_tokio::TokioClock;
 use sakuya_link::{
     AcceptingLinkBinding, ConnectingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram,
@@ -548,5 +549,43 @@ fn a_link_taken_beside_another_leaves_the_backlog_with_its_first_datagram() {
         let fresh = within(server.accept()).await.unwrap();
         assert_ne!(fresh.id(), &queued.id);
         assert_eq!(&within(fresh.recv()).await.unwrap().payload()[..], b"next");
+    });
+}
+
+#[test]
+fn a_socket_that_is_to_be_tried_sooner_does_not_wait_for_the_time_set_before() {
+    run(async {
+        let binding = bind();
+        let shared = binding.shared();
+        let mut accept = pin!(binding.accept());
+        let now = shared.clock.now();
+        *lock(&shared.reopen_at) = Some(now + Duration::from_secs(3600));
+        let first = poll_fn(|cx| Poll::Ready(accept.as_mut().poll(cx).is_ready())).await;
+        assert!(!first);
+
+        *lock(&shared.reopen_at) = Some(now);
+        shared.sockets.ready.wake_reader();
+        within(poll_fn(|cx| {
+            assert!(accept.as_mut().poll(cx).is_pending());
+            // It was tried, and nothing is missing.
+            if lock(&shared.reopen_at).is_none() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }))
+        .await;
+    });
+}
+
+#[test]
+fn a_binding_that_has_ended_tries_no_socket_again() {
+    run(async {
+        let binding = bind();
+        let shared = binding.shared();
+        *lock(&shared.reopen_at) = Some(shared.clock.now());
+        binding.end();
+        shared.open_missing();
+        assert!(lock(&shared.reopen_at).is_none());
     });
 }

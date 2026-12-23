@@ -129,6 +129,8 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     /// those that fail.
     pub(crate) fn open_missing(&self) {
         if self.end.get().is_some() {
+            // Nothing is to be tried again, or `reopen` would find it due for ever.
+            *lock(&self.reopen_at) = None;
             return;
         }
         let reopened = {
@@ -162,8 +164,20 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                     None => Poll::Pending,
                 }
             });
-            self.clock.sleep_until(at.await).await;
-            self.open_missing();
+            let at = at.await;
+            // Another place may have to be tried sooner.
+            let another_time = poll_fn(|cx| {
+                self.sockets.ready.register_reader(cx.waker());
+                if *lock(&self.reopen_at) == Some(at) {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            });
+            let sleep = pin!(self.clock.sleep_until(at));
+            if let Either::Left(_) = select(sleep, another_time).await {
+                self.open_missing();
+            }
         }
     }
 
