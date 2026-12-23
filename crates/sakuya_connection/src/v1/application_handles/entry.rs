@@ -605,9 +605,12 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     /// left and resume it.
     ///
     /// The panic went through the driver by then, which it stops as any other
-    /// does; what the driver gave up meanwhile stays with it until it is
-    /// borrowed next. The host's wrapper sees no panic: one that is not lent
-    /// again after a panic would panic again in that drop.
+    /// does. The tree is given up before this returns, and so the components
+    /// that share state with their handles know of the panic: what `op` left
+    /// changes nothing any more as it is dropped. The host's wrapper sees no
+    /// panic: one that is not lent again after a panic would panic again in
+    /// that drop. Should dropping the tree panic too, that panic goes on
+    /// instead, with nothing borrowed either.
     pub(super) fn try_lend_layer_with<N, K, R>(
         &self,
         proof: N::Proof,
@@ -627,13 +630,20 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     {
         let _ = kept_proof;
         N::authorize(proof);
-        let (out, discarded) = self.connection.with(|driver| {
-            catch_unwind(AssertUnwindSafe(|| {
+        let (lent, discarded) = self.connection.with(|driver| {
+            let lent = catch_unwind(AssertUnwindSafe(|| {
                 driver.deferring(|driver| Self::lend_layer_of::<N, K, R>(driver, self.id, op))
-            }))
-        })?;
+            }));
+            match lent {
+                Ok((out, discarded)) => (Ok(out), discarded),
+                Err(panic) => {
+                    let ((), discarded) = driver.deferring(ConnectionDriver::give_up_after_panic);
+                    (Err(panic), discarded)
+                }
+            }
+        });
         drop(discarded);
-        Ok(out)
+        lent
     }
 
     /// Lend the layer `id` of `driver`, which is borrowed, for `op`.

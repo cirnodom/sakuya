@@ -342,7 +342,7 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
 
     /// Give the tree up if an earlier entry unwound. It is not entered
     /// again: the tree's own driver would drop it at once.
-    fn give_up_after_panic(&mut self) {
+    pub(crate) fn give_up_after_panic(&mut self) {
         if self.entered && matches!(self.tree, Tree::Running(_)) {
             self.give_up_handshake();
             self.give_up_tree(OperateError::Panicked);

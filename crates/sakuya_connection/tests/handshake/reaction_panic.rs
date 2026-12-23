@@ -32,7 +32,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
-use sakuya_wire_v1::stream_count::StreamCount;
+use sakuya_wire_v1::{role::Role, stream_count::StreamCount};
 
 use super::{
     ClientChoices, ClientDriver, Parts, common,
@@ -116,7 +116,7 @@ impl Wake for PanickingWake {
 }
 
 type Place = <Parts as StreamSetPositions>::Intent;
-type Role = <LayerSelectionOf<ClientChoices> as LayerSelection>::Role;
+type Side = <LayerSelectionOf<ClientChoices> as LayerSelection>::Role;
 type Lender = StreamLayerLender<Host>;
 type Streams = StreamsOf<ClientChoices, Parts>;
 type Publisher = <Lender as LayerLender>::Publisher;
@@ -127,7 +127,7 @@ fn try_open_uni(
     publish: &mut Publisher,
     lender: &Lender,
 ) -> Result<impl Sized + use<>, TryOpenStreamError<Cause>> {
-    <Streams as ApplicationStreams<Lender, Place, Role>>::try_open_uni(set, publish, lender)
+    <Streams as ApplicationStreams<Lender, Place, Side>>::try_open_uni(set, publish, lender)
 }
 
 fn try_open_bi(
@@ -135,14 +135,16 @@ fn try_open_bi(
     publish: &mut Publisher,
     lender: &Lender,
 ) -> Result<impl Sized + use<>, TryOpenStreamError<Cause>> {
-    <Streams as ApplicationStreams<Lender, Place, Role>>::try_open_bi(set, publish, lender)
+    <Streams as ApplicationStreams<Lender, Place, Side>>::try_open_bi(set, publish, lender)
 }
 
 /// On a client whose server allows one unidirectional stream and four
 /// bidirectional ones, `op` runs in one lend, after `before`, and panics with
 /// [`InjectedPanic`] in it or as it is left. The panic is the caller's; the
 /// driver is woken and is done at once, and a task that waits for a stream is
-/// woken and gets the layer's end. Why the connection closed.
+/// woken and gets the layer's end. If `op` returned, the handles it gave
+/// change no stream as they are dropped after that, and ask to send nothing.
+/// Why the connection closed.
 fn panicked_in_a_lend<R>(
     lock: Lock,
     before: impl FnOnce(&ConnectionHandle<Host>),
@@ -170,7 +172,7 @@ fn panicked_in_a_lend<R>(
         let lender: Lender = StreamLayerLender::new(layer.reach().clone());
         let mut accepting = Waiting::new(LayerCall::new(
             lender.clone(),
-            <Streams as ApplicationStreams<Lender, Place, Role>>::accept_uni(),
+            <Streams as ApplicationStreams<Lender, Place, Side>>::accept_uni(),
         ));
         assert!(accepting.poll().is_pending());
         let wake = Arc::new(PanickingWake::default());
@@ -180,8 +182,21 @@ fn panicked_in_a_lend<R>(
         assert!(drive().is_pending());
         before(&handle);
 
+        // the changes of the streams' states, and what a set with an intake of
+        // its own asks to send
+        let changes = || {
+            (
+                common::events::shared_recorded(Role::Client).len(),
+                common::ending::published(""),
+            )
+        };
+        let mut made = None;
         let unwound = catch_unwind(AssertUnwindSafe(|| {
-            lender.with(|set, publish| op(set, publish, &lender, &wake))
+            lender.with(|set, publish| {
+                let given = op(set, publish, &lender, &wake);
+                made = Some(changes());
+                given
+            })
         }));
         let Err(panic) = unwound else {
             panic!("nothing panicked, or the panic was lost");
@@ -192,6 +207,9 @@ fn panicked_in_a_lend<R>(
             "the driver is woken"
         );
         assert!(drive().is_ready(), "the driver is done");
+        if let Some(made) = made {
+            assert_eq!(changes(), made, "nothing is asked for after the panic");
+        }
         assert!(accepting.wakes() > 0, "the task that waits is woken");
         let closed = ready(handle.closed());
         let Poll::Ready(Err(ended)) = accepting.poll() else {
@@ -220,7 +238,8 @@ fn panicked_in_a_lend<R>(
 
 /// It opens the one stream the server allows and, in the same lend, fails to
 /// open a second: STREAMS_BLOCKED is to be sent, so the waiting driver is
-/// woken by the reaction to it.
+/// woken by the reaction to it. A set with an intake of its own asks for that
+/// in the operation, which then does not return.
 fn a_reaction_panics_with_a_writer_made(lock: Lock) {
     let reason = panicked_in_a_lend(
         lock,
