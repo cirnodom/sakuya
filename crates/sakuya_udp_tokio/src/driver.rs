@@ -285,9 +285,12 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     /// A binding with a given port, of the whole host or of one interface, fails
     /// with [`PortInUse`](BindError::PortInUse) if any of its addresses has the
     /// port taken at that moment. Where it is taken at an address that comes later,
-    /// the binding only does without that address. An address that two interfaces
-    /// have at the same time has one socket, so of two bindings with the same port,
-    /// one of each interface, the second finds the port in use.
+    /// the binding only does without that address. On Windows, a program of the same
+    /// user that has the port on all addresses, and did not ask for it alone
+    /// (`SO_EXCLUSIVEADDRUSE`), does not take it: the binding succeeds, and gets what
+    /// is sent to its addresses in place of that program. An address that two interfaces
+    /// have at the same time, which macOS allows, has one socket, so of two bindings
+    /// with the same port, one of each interface, the second finds the port in use.
     ///
     /// Such a socket sends through the interface that has its address, and through
     /// no other. It receives what is sent to its address on whichever interface it
@@ -307,7 +310,12 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
         request: &UdpBindingRequest,
         config: UdpBindingConfig,
     ) -> Result<UdpBinding<C>, BindError> {
-        self.network.catch_up();
+        // Windows does not report another name of an interface.
+        if cfg!(windows) {
+            self.network.read_again();
+        } else {
+            self.network.catch_up();
+        }
         let port = request.port;
         let (coverage, interface, places) = {
             let interfaces = self.network.interfaces();

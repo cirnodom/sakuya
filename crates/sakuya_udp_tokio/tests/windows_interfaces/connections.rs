@@ -3,7 +3,8 @@
 use futures_util::future::join;
 use sakuya_link::{Link, LinkBinding};
 use sakuya_udp_tokio::{
-    BindError, BindingEndedError, InterfaceIndex, IpVersions, LinkEndedError, UdpBindingRequest,
+    BindError, BindingEndedError, InterfaceIndex, InterfaceSelector, IpVersions, LinkEndedError,
+    UdpBindingRequest,
 };
 use sakuya_udp_windows::IpVersion;
 
@@ -194,6 +195,29 @@ fn an_interface_that_was_disabled_from_the_start_is_found_once_it_is_enabled() {
         for own in CHANGED.map(without_length) {
             exchange(&alone, changed.at(own)).await;
         }
+    });
+}
+
+#[test]
+#[ignore = "changes interfaces, which takes an administrator"]
+fn an_interface_is_found_by_the_name_it_has_now() {
+    run(async {
+        let changed = Interface::first(&CHANGED);
+        let driver = driver();
+        let called = |name: &str| {
+            let selector = InterfaceSelector::Name(name.to_owned());
+            UdpBindingRequest::interface(selector, IpVersions::Both, 0)
+        };
+        let new = "sakuya-test-c";
+        changed.while_called(new, || {
+            bind(&driver, &called(new));
+            let error = refused(&driver, &called(changed.name));
+            assert!(
+                matches!(error, BindError::InterfaceNotFound { .. }),
+                "{error:?}"
+            );
+        });
+        bind(&driver, &called(changed.name));
     });
 }
 

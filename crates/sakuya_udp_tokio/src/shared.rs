@@ -170,7 +170,8 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     /// Waits until a socket may have something to read, and takes in the
     /// changes of the network meanwhile.
     async fn readable(&self) {
-        let readable = self.network.during(self.sockets.ready.readable());
+        let ready = self.sockets.ready.readable();
+        let readable = self.network.during(&self.clock, ready);
         match select(pin!(self.reopen()), pin!(readable)).await {
             Either::Left((never, _)) => never,
             Either::Right(((), _)) => {}

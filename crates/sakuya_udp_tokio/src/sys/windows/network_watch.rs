@@ -5,7 +5,8 @@
 //! read again after any. Only that a connection was lost and is back has to be
 //! noted at once, because a later read does not show it.
 
-use std::{io, sync::Mutex};
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::{io, sync::Mutex, time::Instant};
 
 use sakuya_udp_windows::{
     ChangeHandler, ChangeKind, ChangeSubscription, DadState, InterfaceLuid, NetworkChange, adapter,
@@ -30,6 +31,8 @@ use crate::{
 pub(crate) struct NetworkWatch {
     changes: ChangeSubscription<Changes>,
     known: Mutex<KnownAdapters<InterfaceLuid>>,
+    /// See [`is_unsettled`](Self::is_unsettled); written under the lock of `known`.
+    unsettled: AtomicBool,
 }
 
 /// What the callbacks note.
@@ -97,6 +100,7 @@ impl NetworkWatch {
         Ok(Self {
             changes,
             known: Mutex::default(),
+            unsettled: AtomicBool::new(false),
         })
     }
 
@@ -126,20 +130,36 @@ impl NetworkWatch {
     ///
     /// What changes during the read is also reported, so take the reports
     /// after it.
+    ///
+    /// An adapter that the system cannot tell of just now stays as it was, or is
+    /// left out if it is new, so that the others do not go unread for it.
     pub(crate) fn read_all(&self) -> io::Result<Vec<Update>> {
         let tables = read_tables()?;
         let changes = self.changes.handler();
         let mut known = lock(&self.known);
         let mut adapters = Vec::new();
+        let mut failed = Vec::new();
         for luid in known.to_look_at(&tables) {
-            adapters.extend(changes.look_at(luid)?);
+            match changes.look_at(luid) {
+                Ok(found) => adapters.extend(found),
+                Err(_) => failed.push(luid),
+            }
         }
-        let reading = known.take_in(adapters, &tables);
+        known.keep(&failed, &mut adapters);
+        let reading = known.take_in(adapters, &tables, Instant::now());
         if reading.index_passed_on {
             // The caller takes the reports next.
             changes.signal.raise_quietly();
         }
+        let unsettled = !failed.is_empty() || reading.may_be_leaving;
+        self.unsettled.store(unsettled, Ordering::Relaxed);
         Ok(reading.updates)
+    }
+
+    /// Whether what the last read found can become something else without a report,
+    /// so that it has to be read again after a while.
+    pub(crate) fn is_unsettled(&self) -> bool {
+        self.unsettled.load(Ordering::Relaxed)
     }
 }
 
@@ -147,6 +167,7 @@ fn read_tables() -> io::Result<Tables<InterfaceLuid>> {
     let ip_interfaces = ip_interfaces()?.into_iter().map(|ip| IpInterface {
         adapter: ip.luid,
         mtu: ip.mtu,
+        connected: ip.connected,
     });
     let addresses = unicast_addresses()?.into_iter().map(|address| Address {
         adapter: address.luid,

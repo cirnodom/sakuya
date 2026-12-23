@@ -225,7 +225,7 @@ impl Interfaces {
             }
             for (local, appearance) in &old.local {
                 let stayed = old.addresses.iter().any(|(address, created)| {
-                    address.local == *local && new.addresses.get(address) == Some(created)
+                    address.local == *local && new.still_has(address, *created)
                 });
                 match new.local.get_mut(local) {
                     Some(kept) if stayed => *kept = *appearance,
@@ -376,6 +376,17 @@ impl Interfaces {
 }
 
 impl Interface {
+    /// Whether it still has `address`, put on it at `created`. Another prefix length
+    /// or other end makes it no other address where the time shows that it stayed.
+    fn still_has(&self, address: &InterfaceAddress, created: Option<i64>) -> bool {
+        self.addresses.get(address) == Some(&created)
+            || created.is_some()
+                && self
+                    .addresses
+                    .iter()
+                    .any(|(new, at)| new.local == address.local && *at == created)
+    }
+
     fn has(&self, local: IpAddr) -> bool {
         self.addresses.keys().any(|address| address.local == local)
     }

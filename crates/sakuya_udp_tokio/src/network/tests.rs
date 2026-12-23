@@ -1,6 +1,11 @@
 //! In which order the listeners hear of a change, and reading without a report.
 
+use core::future::pending;
 use std::sync::Arc;
+
+use futures_util::future::{join, join_all};
+use nitori_clock_tokio::TokioClock;
+use tokio::time::timeout;
 
 use super::*;
 
@@ -73,11 +78,8 @@ fn listeners_hear_of_no_loss_when_nothing_was_lost() {
     );
 }
 
-#[test]
-fn what_no_report_told_is_found_by_reading_again() {
-    let runtime = runtime();
-    let _in_runtime = runtime.enter();
-    let network = Network::<Recorder>::open().expect("the interfaces are read");
+/// Takes the address 127.0.0.1 from what `network` knows, and gives it.
+fn forget_an_address(network: &Network<Recorder>) -> IpAddr {
     let local = IpAddr::from([127, 0, 0, 1]);
     let (loopback, address) = network
         .watch
@@ -93,6 +95,15 @@ fn what_no_report_told_is_found_by_reading_again() {
         .expect("this host has the loopback address");
     let gone = Update::AddressGone(loopback, address);
     assert_eq!(network.interfaces().apply(gone), Change::Loss);
+    local
+}
+
+#[test]
+fn what_no_report_told_is_found_by_reading_again() {
+    let runtime = runtime();
+    let _in_runtime = runtime.enter();
+    let network = Network::open().expect("the interfaces are read");
+    let local = forget_an_address(&network);
     let before = network.generation();
 
     network.catch_up();
@@ -100,4 +111,71 @@ fn what_no_report_told_is_found_by_reading_again() {
     network.read_again();
     assert!(network.interfaces().has_anywhere(local));
     assert_ne!(network.generation(), before);
+}
+
+/// Has a read of everything fail, and says how many there were then.
+fn fail_to_read(network: &Network<Recorder>) -> u64 {
+    network.reads_fail.store(true, Ordering::Relaxed);
+    network.read_again();
+    lock(&network.reads).count
+}
+
+#[test]
+fn waits_read_again_after_a_read_that_failed_and_one_does_it_for_all() {
+    runtime().block_on(async {
+        let network = Network::open().expect("the interfaces are read");
+        let local = forget_an_address(&network);
+        let seen = network.generation();
+        let clock = TokioClock;
+        let waits = async {
+            // Two that read for the third, and do not end with it.
+            let wait = || network.during(&clock, pending::<()>());
+            let reading = join(wait(), wait());
+            select(pin!(reading), pin!(network.changed_from(&clock, seen))).await;
+        };
+        // The waits hear of it although no report came.
+        let failing = async {
+            let count = fail_to_read(&network);
+            network.reads_fail.store(false, Ordering::Relaxed);
+            count
+        };
+        let limit = READ_AGAIN_AFTER * 10;
+        let ((), count) = timeout(limit, join(waits, failing))
+            .await
+            .expect("the waits end");
+        assert!(network.interfaces().has_anywhere(local));
+        let reads = *lock(&network.reads);
+        assert_eq!(reads.count, count + 1);
+        assert!(!reads.again);
+    });
+}
+
+#[test]
+fn one_wait_reads_again_for_all_also_while_reads_keep_failing() {
+    runtime().block_on(async {
+        let network = Network::open().expect("the interfaces are read");
+        let count = fail_to_read(&network);
+        let waits = 50;
+        let all = join_all((0..waits).map(|_| network.during(&TokioClock, pending::<()>())));
+        let elapsed = timeout(READ_AGAIN_AFTER * 5 / 2, all).await;
+        assert!(elapsed.is_err());
+        let more = lock(&network.reads).count - count;
+        // Two, and one for each report that comes meanwhile.
+        assert!((1..waits).contains(&more), "{more}");
+    });
+}
+
+#[test]
+fn waits_that_are_made_anew_do_not_put_the_next_read_off() {
+    runtime().block_on(async {
+        let network = Network::open().expect("the interfaces are read");
+        let count = fail_to_read(&network);
+        let started = Instant::now();
+        while lock(&network.reads).count == count {
+            assert!(started.elapsed() < READ_AGAIN_AFTER * 10);
+            let wait = network.during(&TokioClock, pending::<()>());
+            let elapsed = timeout(READ_AGAIN_AFTER / 4, wait).await;
+            assert!(elapsed.is_err());
+        }
+    });
 }

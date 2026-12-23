@@ -164,8 +164,8 @@ pub enum ConnectError {
 /// binding goes on without it.
 ///
 /// A socket does not fragment: IPv4 datagrams carry DF and IPv6 ones are
-/// not fragmented locally, and neither follows the path MTU the kernel
-/// learns from ICMP. It reads the ECN codepoint of what arrives, marks what
+/// not fragmented locally; on Linux and Windows, neither follows the path MTU the
+/// kernel learns from ICMP. It reads the ECN codepoint of what arrives, marks what
 /// it sends (turning marking off for the binding if an unmarked send goes
 /// through after a refusal), and batches with GSO and GRO when the kernel
 /// can; GSO fallback applies per [`UdpLink`], which probes GSO again after a
@@ -286,7 +286,8 @@ impl<C: MonotonicClock + 'static> LinkBinding for UdpBinding<C> {
     fn ended(&self) -> Self::Ended {
         let end = Arc::clone(&self.shared.end);
         let network = Arc::clone(&self.shared.network);
-        async move { network.during(end.reached()).await.clone() }
+        let clock = self.shared.clock.clone();
+        async move { network.during(&clock, end.reached()).await.clone() }
     }
 
     /// Ends the binding and all its links with

@@ -203,6 +203,38 @@ impl Interface {
         assert_ne!(before, after, "{ip} is a new address");
     }
 
+    /// Gives `ip` another prefix length, and checks that it is no new address.
+    pub(crate) fn set_prefix_length(&self, ip: &str, length: u8) {
+        let before = self.address(parsed(ip)).expect("the address is there");
+        powershell(&format!(
+            "Set-NetIPAddress -InterfaceAlias '{}' -IPAddress {ip} -PrefixLength {length}",
+            self.name
+        ));
+        let mut after = None;
+        until("the address has the prefix length", || {
+            after = self.address(parsed(ip));
+            after
+                .as_ref()
+                .is_some_and(|address| address.prefix_length == length)
+        });
+        let after = after.expect("it was waited for");
+        println!("{before:?}\n{after:?}");
+        assert_eq!(before.created, after.created, "{ip} is a new address");
+    }
+
+    /// Runs `during` while the interface is called `name`.
+    pub(crate) fn while_called(&self, name: &str, during: impl FnOnce()) {
+        let rename = |from: &str, to: &str| {
+            powershell(&format!("Rename-NetAdapter -Name '{from}' -NewName '{to}'"));
+            until("the interface has its name", || {
+                called(to) == self.luid.get()
+            });
+        };
+        rename(self.name, name);
+        during();
+        rename(name, self.name);
+    }
+
     /// Waits until the system lets a socket have `ip`.
     pub(crate) fn wait_for(&self, ip: &str) {
         let parsed = parsed(ip);

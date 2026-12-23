@@ -12,13 +12,16 @@ use core::{
     net::IpAddr,
     pin::pin,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    time::Duration,
 };
 use std::{
     io,
     sync::{Mutex, MutexGuard, Weak},
+    time::Instant,
 };
 
 use futures_util::future::{Either, select};
+use nitori_clock::MonotonicClock;
 use tokio::sync::Notify;
 
 #[cfg(any(test, not(target_os = "linux")))]
@@ -31,6 +34,10 @@ use crate::{request::InterfaceIndex, shared::lock, sys::NetworkWatch};
 #[cfg(test)]
 pub(crate) mod fixture;
 mod interfaces;
+
+/// How long after a read of everything that failed, or that may have come too early,
+/// a wait reads again.
+const READ_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 /// What the system has reported since it was last asked.
 pub(crate) enum Report {
@@ -74,6 +81,18 @@ pub(crate) trait NetworkListener {
     fn network_changed(&self);
 }
 
+/// The reads of everything, those that failed included.
+#[derive(Clone, Copy)]
+struct Reads {
+    count: u64,
+    /// When the last one was. A wait can be made anew for each datagram, so it is not
+    /// for the waits to keep this.
+    last: Instant,
+    /// No report may tell when a new read finds something else, so the waits read
+    /// again after a while.
+    again: bool,
+}
+
 /// The interfaces of this host and the reports of their changes, with the
 /// bindings that depend on them.
 pub(crate) struct Network<L> {
@@ -85,8 +104,15 @@ pub(crate) struct Network<L> {
     /// The interfaces have to be read again and could not be yet;
     /// written under their lock.
     outdated: AtomicBool,
+    /// Its lock is taken last.
+    reads: Mutex<Reads>,
+    /// Tells the waits that [`Reads::again`] was set.
+    read_again_set: Notify,
     changed: Notify,
     listeners: Mutex<Vec<Weak<L>>>,
+    /// Has every read fail.
+    #[cfg(test)]
+    reads_fail: AtomicBool,
 }
 
 impl<L: NetworkListener> Network<L> {
@@ -105,10 +131,18 @@ impl<L: NetworkListener> Network<L> {
             interfaces: Mutex::new(interfaces),
             generation: AtomicU64::new(0),
             outdated: AtomicBool::new(false),
+            reads: Mutex::new(Reads {
+                count: 0,
+                last: Instant::now(),
+                again: false,
+            }),
+            read_again_set: Notify::new(),
             changed: Notify::new(),
             listeners: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            reads_fail: AtomicBool::new(false),
         };
-        // What changed during the read.
+        // What changed during the read, and whether to read again later.
         network.catch_up();
         Ok(network)
     }
@@ -137,7 +171,6 @@ impl<L: NetworkListener> Network<L> {
 
     /// Reads everything again, whether or not a report says that something
     /// changed: for when a call shows what no report has told.
-    #[cfg(any(test, not(target_os = "linux")))]
     pub(crate) fn read_again(&self) {
         {
             let _interfaces = self.interfaces();
@@ -166,7 +199,13 @@ impl<L: NetworkListener> Network<L> {
                 if !missed {
                     break;
                 }
-                let Ok(read) = self.watch.read_all() else {
+                let read = self.read_all();
+                {
+                    let mut reads = lock(&self.reads);
+                    reads.count += 1;
+                    reads.last = Instant::now();
+                }
+                let Ok(read) = read else {
                     break;
                 };
                 change = change.max(interfaces.adopt(read));
@@ -175,6 +214,7 @@ impl<L: NetworkListener> Network<L> {
                 take = NetworkWatch::take_now;
             }
             self.outdated.store(missed, Ordering::Relaxed);
+            self.set_read_again(missed || self.is_unsettled());
             if change != Change::Nothing {
                 self.generation.fetch_add(1, Ordering::Release);
             }
@@ -182,6 +222,29 @@ impl<L: NetworkListener> Network<L> {
         };
         if change != Change::Nothing {
             self.tell(change);
+        }
+    }
+
+    fn read_all(&self) -> io::Result<Vec<Update>> {
+        #[cfg(test)]
+        if self.reads_fail.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Other.into());
+        }
+        self.watch.read_all()
+    }
+
+    /// Whether the last read can have come too early without a report to follow.
+    fn is_unsettled(&self) -> bool {
+        #[cfg(windows)]
+        return self.watch.is_unsettled();
+        #[cfg(not(windows))]
+        false
+    }
+
+    fn set_read_again(&self, again: bool) {
+        let was_set = core::mem::replace(&mut lock(&self.reads).again, again);
+        if again && !was_set {
+            self.read_again_set.notify_waiters();
         }
     }
 
@@ -240,8 +303,8 @@ impl<L: NetworkListener> Network<L> {
     }
 
     /// Waits until the generation is no longer `seen`.
-    pub(crate) async fn changed_from(&self, seen: u64) {
-        self.during(async {
+    pub(crate) async fn changed_from<C: MonotonicClock>(&self, clock: &C, seen: u64) {
+        self.during(clock, async {
             loop {
                 let mut changed = pin!(self.changed.notified());
                 changed.as_mut().enable();
@@ -260,17 +323,49 @@ impl<L: NetworkListener> Network<L> {
     /// Each report wakes every wait, and the first to run takes it in. Were it
     /// one wait's turn to read for all, one that is held without being polled
     /// would keep the end of a link from the waits on every binding.
-    pub(crate) async fn during<T>(&self, wait: impl Future<Output = T>) -> T {
-        match select(pin!(wait), pin!(self.read_reports())).await {
+    pub(crate) async fn during<C: MonotonicClock, T>(
+        &self,
+        clock: &C,
+        wait: impl Future<Output = T>,
+    ) -> T {
+        match select(pin!(wait), pin!(self.read_reports(clock))).await {
             Either::Left((output, _)) => output,
             Either::Right((never, _)) => never,
         }
     }
 
-    async fn read_reports(&self) -> ! {
+    async fn read_reports<C: MonotonicClock>(&self, clock: &C) -> ! {
         loop {
-            self.refresh();
-            self.watch.readable().await;
+            // Where the last read failed, this leaves the next one to its time: not
+            // every wait is to do one.
+            if self.watch.has_reports() {
+                self.take_reports(NetworkWatch::take);
+            }
+            match select(pin!(self.watch.readable()), pin!(self.read_is_due(clock))).await {
+                Either::Left(((), _)) => {}
+                Either::Right((count, _)) => {
+                    // Of the waits that slept for the same read, one does it.
+                    if lock(&self.reads).count == count {
+                        self.read_again();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Waits until it is time to read everything again without a report, if that has
+    /// to be done, and gives how many reads there were before.
+    async fn read_is_due<C: MonotonicClock>(&self, clock: &C) -> u64 {
+        loop {
+            let mut set = pin!(self.read_again_set.notified());
+            set.as_mut().enable();
+            let reads = *lock(&self.reads);
+            if reads.again {
+                let left = READ_AGAIN_AFTER.saturating_sub(reads.last.elapsed());
+                clock.sleep_until(clock.now() + left).await;
+                return reads.count;
+            }
+            set.await;
         }
     }
 }

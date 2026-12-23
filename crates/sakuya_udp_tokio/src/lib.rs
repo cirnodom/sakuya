@@ -18,10 +18,10 @@
 //! the clock the binding was given, which the endpoint composed with them
 //! uses as well.
 //!
-//! A socket does not fragment and ignores the path MTU the kernel learns,
-//! reads and marks ECN, takes IPv4 on an IPv6 socket when it covers both,
-//! sends each link's datagrams through the link's interface, and batches with
-//! GSO and GRO when the kernel can ([`UdpBinding`]). Because the kernel can
+//! A socket does not fragment, reads and marks ECN, and sends each link's
+//! datagrams through the link's interface. On Linux it takes IPv4 on an IPv6
+//! socket when it covers both, and batches with GSO and GRO when the kernel can;
+//! Windows has GSO alone, macOS neither ([`UdpBinding`]). Because the kernel can
 //! refuse a send for ECN or GSO with an error that a datagram or peer can
 //! also cause, the binding stops marking ECN only once an unmarked send goes
 //! through, and a [`UdpLink`] pauses GSO for itself alone only once a

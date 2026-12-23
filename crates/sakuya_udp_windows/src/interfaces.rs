@@ -46,6 +46,8 @@ pub struct IpInterface {
     pub version: IpVersion,
     /// The largest packet, in bytes; 4294967295 on the loopback interface.
     pub mtu: u32,
+    /// Whether the interface is connected to a network access point.
+    pub connected: bool,
 }
 
 /// An adapter.
@@ -156,6 +158,7 @@ fn ip_interface(row: &MIB_IPINTERFACE_ROW) -> Option<IpInterface> {
         index: NonZeroU32::new(row.InterfaceIndex)?,
         version: version(row.Family)?,
         mtu: row.NlMtu,
+        connected: row.Connected,
     })
 }
 

@@ -105,6 +105,25 @@ async fn leaves_and_comes_back(seen_away: bool) {
 
 #[test]
 #[ignore = "changes interfaces, which takes an administrator"]
+fn an_address_with_another_prefix_length_keeps_its_binding_and_links() {
+    run(async {
+        let lan = interface();
+        let driver = driver();
+        let single = bind(&driver, &address_on(STAYING, &lan, 0));
+        let whole = bind(&driver, &UdpBindingRequest::host(IpVersions::Both, 0));
+        let on_single = exchange(&single, lan.at(STAYING)).await;
+        let on_whole = exchange(&whole, lan.at(STAYING)).await;
+        lan.set_prefix_length(STAYING, 16);
+        for link in [&on_single, &on_whole] {
+            link_goes_on(link).await;
+        }
+        goes_on(&single).await;
+        goes_on(&whole).await;
+    });
+}
+
+#[test]
+#[ignore = "changes interfaces, which takes an administrator"]
 fn a_link_at_a_link_local_address_has_the_number_of_its_interface() {
     run(async {
         let lan = interface();

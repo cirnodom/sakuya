@@ -186,9 +186,10 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
         let own = Arc::clone(&self.entry.end);
         let binding = Arc::clone(&self.shared.end);
         let network = Arc::clone(&self.shared.network);
+        let clock = self.shared.clock.clone();
         async move {
             let (own, binding) = (pin!(own.reached()), pin!(binding.reached()));
-            match network.during(select(own, binding)).await {
+            match network.during(&clock, select(own, binding)).await {
                 Either::Left((reason, _)) => reason.clone(),
                 Either::Right((reason, _)) => reason.clone().into(),
             }
@@ -628,6 +629,7 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
         // Take the snapshot now: what changes before the first poll counts.
         let network = Arc::clone(&self.shared.network);
+        let clock = self.shared.clock.clone();
         network.refresh();
         let seen = network.generation();
         let lowered = Arc::clone(&self.entry.lowered);
@@ -640,7 +642,7 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         async move {
             match ended {
                 Some(ended) => {
-                    let changed = pin!(network.changed_from(seen));
+                    let changed = pin!(network.changed_from(&clock, seen));
                     let lowered = pin!(lowered.changed_from(times));
                     select(pin!(ended), select(changed, lowered)).await;
                 }

@@ -3,6 +3,7 @@
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     os::windows::io::AsSocket,
+    time::Duration,
 };
 
 use sakuya_udp_windows::{ignore_icmp_errors, segments_sends};
@@ -59,6 +60,29 @@ fn an_address_and_port_are_for_one_exclusive_socket() {
             let one = SocketAddr::new(localhost.ip(), port);
             assert_eq!(refusal(one), Some(WSAEACCES), "{one} after all");
         }
+    });
+}
+
+#[test]
+fn an_exclusive_socket_takes_its_address_from_one_bound_to_all() {
+    on_each_localhost(async |address| {
+        let everywhere: IpAddr = if address.is_ipv4() {
+            Ipv4Addr::UNSPECIFIED.into()
+        } else {
+            Ipv6Addr::UNSPECIFIED.into()
+        };
+        let all = UdpSocket::bind((everywhere, 0)).unwrap();
+        all.set_nonblocking(true).unwrap();
+        let to = SocketAddr::new(address.ip(), all.local_addr().unwrap().port());
+        let one = bind_exclusive(to).unwrap();
+        one.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        UdpSocket::bind(address)
+            .unwrap()
+            .send_to(b"one", to)
+            .unwrap();
+        assert_eq!(one.recv_from(&mut [0; 16]).unwrap().0, 3);
+        let error = all.recv_from(&mut [0; 16]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
     });
 }
 
