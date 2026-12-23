@@ -113,7 +113,11 @@ fn a_handle_tells_its_stream_id_once_the_layer_ended() {
         layer.try_open_bi(),
         Err(TryOpenStreamError::LayerEnded { .. })
     ));
-    assert_eq!((writer.stream_id(), reader.stream_id()), (id(0), id(0)));
+    // through the trait, as code over any handle asks
+    fn told(handle: &impl StreamIdAccess) -> StreamId {
+        handle.stream_id()
+    }
+    assert_eq!((told(&writer), told(&reader)), (id(0), id(0)));
     let shared = IntoShared::<LocalShare>::into_shared(reader);
     assert_eq!(shared.clone().stream_id(), id(0));
 }

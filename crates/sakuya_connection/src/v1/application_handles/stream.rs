@@ -196,6 +196,13 @@ pub trait StreamIdAccess {
     fn stream_id(&self) -> StreamId;
 }
 
+/// A writer is of the stream of its share.
+impl<E: StreamWrite + StreamIdAccess> StreamIdAccess for StreamWriter<E> {
+    fn stream_id(&self) -> StreamId {
+        self.share.stream_id()
+    }
+}
+
 /// A borrowed share is of the same stream.
 impl<E: StreamIdAccess + ?Sized> StreamIdAccess for &mut E {
     fn stream_id(&self) -> StreamId {
