@@ -31,7 +31,8 @@
 //! processing incoming post-handshake messages for the life of the open
 //! connection, including when it chooses not to store tickets.
 
-#![no_std]
+#![cfg_attr(not(test), no_std)]
+#![cfg_attr(test, recursion_limit = "1024")]
 #![feature(impl_trait_in_assoc_type)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -39,9 +40,21 @@
 extern crate alloc;
 
 pub mod client;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "only the tests use it until the host's side of the handshake functions is added; remove this then"
+    )
+)]
+mod connection_io;
 pub mod first_flight;
 pub mod quic;
 pub mod server;
+
+/// The fixtures of `sakuya_connection`'s tests name it so.
+#[cfg(test)]
+use sakuya_test_support::common;
 
 #[cfg(test)]
 mod tests;

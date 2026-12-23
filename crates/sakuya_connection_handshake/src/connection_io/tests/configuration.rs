@@ -1,0 +1,161 @@
+//! Mistakes of the host that a function finds before it starts. It gives the
+//! handshake back, and runs once they are corrected.
+
+use std::{
+    sync::Arc,
+    task::{Context, Poll, Waker},
+};
+
+use kasen_handshake::{
+    engine::CryptoLevel, handshake::RunHandshakeError, message::MessageLimits,
+    server::handshake::ServerHandshakeConfigurationError,
+};
+use nitori_crypto::NamedGroup;
+use sakuya_connection::{
+    prelude::*,
+    v1::{
+        crypto::{CryptoReceiveCapacities, HandshakeWindow, InitialWindow},
+        handshake::transport::Transport as _,
+    },
+};
+
+use super::{
+    super::{HandshakeIo, ReceiveWindowError},
+    fixtures::{
+        client_capacities, client_tickets, poll_now, server_capacities, server_tickets, tls_clock,
+    },
+    host::{
+        FirstRead, HostServer, Peer, ServerConfiguration, ServerStart, TestAccess, World,
+        client_configuration, client_task, reset, server_configuration, server_task, start_client,
+        start_server,
+    },
+};
+
+type Mistake = ServerHandshakeConfigurationError<ReceiveWindowError>;
+
+/// Starts the server's function, which finds a mistake.
+fn mistaken(
+    server: &Peer<HostServer>,
+    io: HandshakeIo<HostServer>,
+    config: ServerConfiguration,
+) -> (HandshakeIo<HostServer>, ServerConfiguration, Mistake) {
+    let access = TestAccess::new(io, server.handle.clone());
+    let Poll::Ready(Err(RunHandshakeError::Configuration { source })) =
+        poll_now(kasen_handshake::server::handshake(access, config))
+    else {
+        panic!("the server has a mistake");
+    };
+    assert!(poll_now(server.handle.closed()).is_pending());
+    (source.io.into_io(), source.config, source.source)
+}
+
+#[test]
+fn a_server_completes_once_its_windows_are_corrected() {
+    reset();
+    let clock = tls_clock();
+    let (mut client, io) = start_client(client_capacities());
+    let mut client_task = client_task(
+        &client,
+        io,
+        client_configuration(&clock, client_tickets(&clock), 1),
+    );
+    client_task.turn();
+    let first = client.poll();
+    let small = InitialWindow::check(4096, 0).unwrap();
+    let (mut server, io) = start_server(
+        CryptoReceiveCapacities::server_initial(small),
+        first,
+        ServerStart::default(),
+    );
+    let config = server_configuration(
+        &clock,
+        server_tickets(&clock),
+        NamedGroup::X25519,
+        Arc::default(),
+    );
+
+    let (mut io, config, mistake) = mistaken(&server, io, config);
+    assert!(matches!(
+        mistake,
+        ServerHandshakeConfigurationError::InitialWindow { .. }
+    ));
+    let needed = MessageLimits::default().server_receive_window(CryptoLevel::Initial);
+    let window = InitialWindow::check(needed, needed).unwrap();
+    assert_eq!(
+        io.with_handle(&server.handle).ensure_initial_window(window),
+        Ok(true)
+    );
+    // The connection goes on beside the host meanwhile.
+    client.deliver(server.poll());
+
+    let (mut io, config, mistake) = mistaken(&server, io, config);
+    assert!(matches!(
+        mistake,
+        ServerHandshakeConfigurationError::HandshakeWindow {
+            source: ReceiveWindowError::NotProvided {
+                level: CryptoLevel::Handshake
+            }
+        }
+    ));
+    io.set_handshake_window(HandshakeWindow::check(4096, 0).unwrap());
+
+    let server_task = server_task(&server, io, config);
+    let mut world = World {
+        client,
+        client_task,
+        server,
+        server_task,
+    };
+    world.until("both sides complete", |world| {
+        world.server_task.output.is_some()
+            && poll_now(world.client.handle.handshake_completed()).is_ready()
+    });
+    assert!(matches!(world.server_task.output, Some(Ok(()))));
+}
+
+#[test]
+fn a_first_message_read_elsewhere_comes_back_before_anything_is_read() {
+    reset();
+    let clock = tls_clock();
+    let (mut client, io) = start_client(client_capacities());
+    let mut task = client_task(
+        &client,
+        io,
+        client_configuration(&clock, client_tickets(&clock), 1),
+    );
+    task.turn();
+    let (mut server, io) = start_server(
+        server_capacities(),
+        client.poll(),
+        ServerStart {
+            // The type of the message.
+            first_read: FirstRead::Bytes(1),
+            ..ServerStart::default()
+        },
+    );
+    server.poll();
+    let config = server_configuration(
+        &clock,
+        server_tickets(&clock),
+        NamedGroup::X25519,
+        Arc::default(),
+    );
+    let (mut io, _, mistake) = mistaken(&server, io, config);
+    assert!(matches!(
+        mistake,
+        ServerHandshakeConfigurationError::FirstMessageReadElsewhere
+    ));
+
+    // All but the byte read elsewhere is still there.
+    let mut view = io.with_handle(&server.handle);
+    let mut rest = Vec::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    while let Poll::Ready(count) = view
+        .interact(|transport| transport.poll_read(&mut cx, &mut rest))
+        .unwrap()
+    {
+        assert!(count > 0);
+    }
+    let length = u32::from_be_bytes([0, rest[0], rest[1], rest[2]]);
+    assert_eq!(rest.len(), 3 + length as usize);
+}

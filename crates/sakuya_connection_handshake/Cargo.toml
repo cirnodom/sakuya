@@ -15,10 +15,16 @@ nitori_io.workspace = true
 sakuya_connection.workspace = true
 sakuya_link.workspace = true
 sakuya_packet_protection_v1.workspace = true
+sakuya_stream_v1.workspace = true
 sakuya_wire.workspace = true
 sakuya_wire_v1.workspace = true
 snafu.workspace = true
 
 [dev-dependencies]
-sakuya_test_support = { path = "../sakuya_test_support", features = ["handshake-state"] }
+nitori_crypto_aws_lc.workspace = true
+nitori_hetero.workspace = true
+sakuya_datagram_routing_v1.workspace = true
+sakuya_recovery_v1.workspace = true
+sakuya_sync_std.workspace = true
+sakuya_test_support = { path = "../sakuya_test_support", features = ["native-driver"] }
 sakuya_var_int.workspace = true

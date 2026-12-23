@@ -1,0 +1,312 @@
+//! The connection for one visit, and the capabilities of both sides.
+
+use core::{
+    num::NonZeroUsize,
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
+
+use bytes::{Buf, BufMut};
+use kasen_handshake::engine::{
+    CryptoInput, CryptoLevel, CryptoOutput, HandshakeError, ResumptionScope,
+};
+use nitori_io::{Read, ReadSegment, Write, WriteSegment};
+use sakuya_connection::{
+    connection_driver::ConnectionDriver,
+    shared::SharedConnection,
+    v1::{
+        application_handles::connection::ConnectionHandle,
+        handshake::{Handshake, HandshakeAccessError, HandshakeConnection, transport::Transport},
+    },
+};
+use sakuya_stream_v1::connection::ConnectionClosedError;
+
+use super::{
+    AlertOf, ConnectionFamily, HandshakeConnectionError, HandshakeConnectionErrorOf, HandshakeIo,
+    ProtocolErrorOf, error::OperationFailure,
+};
+
+/// A handshake with its connection, for one visit.
+///
+/// The connection is not borrowed for as long as the view lasts. An operation
+/// borrows it while it runs, so what a function calls with a view of a shared
+/// connection may use a handle of its own.
+pub(crate) struct HandshakeView<'v, C: HandshakeConnection> {
+    io: &'v mut HandshakeIo<C>,
+    connection: Connection<'v, C>,
+}
+
+/// How a view reaches the connection.
+enum Connection<'v, C: HandshakeConnection> {
+    Driver(&'v mut ConnectionDriver<C>),
+    Shared(&'v dyn HandshakeHandle<C>),
+}
+
+/// A handle of a shared connection of the composition `C`.
+///
+/// This erases what the connection is shared in. The family of the views
+/// names the composition alone, so that a connection whose host holds the
+/// driver, and which is not shared, has the same family and the same errors.
+pub(super) trait HandshakeHandle<C: HandshakeConnection> {
+    /// Runs `op` once on the connection, borrowed meanwhile, or not at all
+    /// when this fails.
+    fn interact(
+        &self,
+        handshake: &mut Handshake<C>,
+        op: &mut dyn for<'a, 'b> FnMut(&mut C::Interaction<'a, 'b>),
+    ) -> Result<(), HandshakeAccessError>;
+}
+
+impl<C, S> HandshakeHandle<C> for ConnectionHandle<S>
+where
+    C: HandshakeConnection,
+    S: SharedConnection<Composition = C>,
+{
+    fn interact(
+        &self,
+        handshake: &mut Handshake<C>,
+        op: &mut dyn for<'a, 'b> FnMut(&mut C::Interaction<'a, 'b>),
+    ) -> Result<(), HandshakeAccessError> {
+        C::interact_shared(handshake, self, |transport| op(transport))
+    }
+}
+
+impl<'v, C: HandshakeConnection> HandshakeView<'v, C> {
+    pub(super) fn on_driver(
+        io: &'v mut HandshakeIo<C>,
+        driver: &'v mut ConnectionDriver<C>,
+    ) -> Self {
+        Self {
+            io,
+            connection: Connection::Driver(driver),
+        }
+    }
+
+    pub(super) fn on_shared(
+        io: &'v mut HandshakeIo<C>,
+        handle: &'v dyn HandshakeHandle<C>,
+    ) -> Self {
+        Self {
+            io,
+            connection: Connection::Shared(handle),
+        }
+    }
+
+    pub(super) fn io(&mut self) -> &mut HandshakeIo<C> {
+        self.io
+    }
+
+    /// One operation on the connection, which is let go afterwards.
+    ///
+    /// # Errors
+    ///
+    /// As [`Handshake::interact`].
+    pub(crate) fn interact<R>(
+        &mut self,
+        op: impl for<'a, 'b> FnOnce(&mut C::Interaction<'a, 'b>) -> R,
+    ) -> Result<R, HandshakeAccessError> {
+        let handshake = &mut self.io.handshake;
+        match &mut self.connection {
+            Connection::Driver(driver) => C::interact(handshake, driver, op),
+            Connection::Shared(handle) => {
+                let mut op = Some(op);
+                let mut result = None;
+                handle.interact(handshake, &mut |transport| {
+                    if let Some(op) = op.take() {
+                        result = Some(op(transport));
+                    }
+                })?;
+                // invariant: an access that did not fail ran the operation
+                Ok(result.expect("the operation ran on the connection"))
+            }
+        }
+    }
+
+    /// The connection's error once it has a reason to close, whoever gave it.
+    ///
+    /// The reason is read from the handshake, so it is that of the handshake's
+    /// own connection also when the view was made with another one.
+    pub(crate) fn closed(&self) -> Option<HandshakeConnectionErrorOf<C>> {
+        self.io
+            .handshake
+            .close_reason()
+            .map(|reason| HandshakeConnectionError::Closed {
+                source: ConnectionClosedError::new(reason),
+            })
+    }
+
+    /// The connection's error once it has stopped. Until then the task is
+    /// woken when it does.
+    ///
+    /// A handshake function that waits for something else does not learn from
+    /// the connection that it closed. Whoever ends that wait asks this. When
+    /// the handshake [completed](HandshakeIo::is_complete) before, the error
+    /// is none of the function's.
+    pub(crate) fn poll_closed(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<HandshakeConnectionErrorOf<C>> {
+        ready!(self.io.handshake.poll_stopped(cx));
+        Poll::Ready(self.access_error(HandshakeAccessError::Closed))
+    }
+
+    /// The error of a connection that cannot be used for `source`: the reason
+    /// it closed for, when it has one.
+    fn access_error(&self, source: HandshakeAccessError) -> HandshakeConnectionErrorOf<C> {
+        self.closed()
+            .unwrap_or(HandshakeConnectionError::Access { source })
+    }
+
+    /// An operation that may fail. For an error of its own the connection
+    /// closes at once: here the error is owned, and the reason shares it.
+    pub(super) fn apply<R>(
+        &mut self,
+        op: impl for<'a, 'b> FnOnce(
+            &mut C::Interaction<'a, 'b>,
+        ) -> Result<R, OperationFailure<ProtocolErrorOf<C>>>,
+    ) -> Result<R, HandshakeConnectionErrorOf<C>> {
+        if let Some(error) = self.io.deferred.take() {
+            return Err(error);
+        }
+        let result = self.interact(|transport| {
+            op(transport).map_err(|failure| match failure {
+                OperationFailure::Host(failure) => Some(failure),
+                OperationFailure::Connection(source) => {
+                    transport.fail(HandshakeError::Transport { source });
+                    None
+                }
+            })
+        });
+        match result {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(Some(failure))) => Err(failure.into()),
+            Ok(Err(None)) => Err(self.access_error(HandshakeAccessError::Closed)),
+            Err(source) => Err(self.access_error(source)),
+        }
+    }
+
+    /// Keeps `error` for the next operation that can fail.
+    pub(super) fn defer(&mut self, error: HandshakeConnectionErrorOf<C>) {
+        self.io.deferred.get_or_insert(error);
+    }
+
+    /// The scope of the tickets for the connection as it is now. When the
+    /// connection cannot be reached it is empty, and the next operation that
+    /// can fail reports that.
+    pub(super) fn resumption_scope(&mut self) -> ResumptionScope {
+        match self.interact(|transport| transport.resumption_scope()) {
+            Ok(scope) => scope,
+            Err(source) => {
+                let error = self.access_error(source);
+                self.defer(error);
+                ResumptionScope::empty()
+            }
+        }
+    }
+
+    /// Closes the open connection for `error`.
+    pub(super) fn fail<F>(&mut self, error: &HandshakeError<F, HandshakeConnectionErrorOf<C>>)
+    where
+        F: Clone + Into<AlertOf<C>>,
+    {
+        let cause = match error {
+            HandshakeError::Alert { source } => HandshakeError::Alert {
+                source: source.clone().into(),
+            },
+            HandshakeError::ProtocolViolation { source } => {
+                HandshakeError::ProtocolViolation { source: *source }
+            }
+            // An error of the connection's own closed it where it occurred,
+            // and no close reason describes a mistake of the host.
+            HandshakeError::Transport { .. } => {
+                self.io.handshake.abandon();
+                return;
+            }
+        };
+        if self.interact(|transport| transport.fail(cause)).is_err() {
+            // The connection closed meanwhile and keeps its first reason, or
+            // the view was made with another one.
+            self.io.handshake.abandon();
+        }
+    }
+}
+
+impl<C: HandshakeConnection> Read for ConnectionFamily<C> {
+    type Error = HandshakeConnectionErrorOf<C>;
+    type Metadata = ();
+
+    fn poll_read<'v, B: BufMut + ?Sized>(
+        view: Pin<&mut HandshakeView<'v, C>>,
+        cx: &mut Context<'_>,
+        output: &mut B,
+    ) -> Poll<Result<Option<ReadSegment<()>>, Self::Error>>
+    where
+        Self: 'v,
+    {
+        let view = view.get_mut();
+        // A wait for CRYPTO bytes ends with the connection.
+        if let Poll::Ready(error) = view.poll_closed(cx) {
+            return Poll::Ready(Err(error));
+        }
+        view.apply(|transport| Ok(transport.poll_read(cx, output)))?
+            .map(|count| {
+                Ok(NonZeroUsize::new(count).map(|count| ReadSegment {
+                    count,
+                    metadata: (),
+                }))
+            })
+    }
+}
+
+impl<C: HandshakeConnection> CryptoInput for ConnectionFamily<C> {
+    type LevelError = HandshakeConnectionErrorOf<C>;
+
+    fn move_input_to<'v>(
+        view: Pin<&mut HandshakeView<'v, C>>,
+        level: CryptoLevel,
+    ) -> Result<(), Self::LevelError>
+    where
+        Self: 'v,
+    {
+        view.get_mut().apply(|transport| {
+            transport
+                .move_input_to(level)
+                .map_err(OperationFailure::Connection)
+        })
+    }
+}
+
+impl<C: HandshakeConnection> Write<()> for ConnectionFamily<C> {
+    type Error = HandshakeConnectionErrorOf<C>;
+    type Report = ();
+
+    fn poll_write<'v, B: Buf + ?Sized>(
+        view: Pin<&mut HandshakeView<'v, C>>,
+        _: &mut Context<'_>,
+        input: &mut B,
+        _: &(),
+    ) -> Poll<Result<Option<WriteSegment<()>>, Self::Error>>
+    where
+        Self: 'v,
+    {
+        let count = view
+            .get_mut()
+            .apply(|transport| transport.write(input).map_err(OperationFailure::Connection))?;
+        Poll::Ready(Ok(
+            NonZeroUsize::new(count).map(|count| WriteSegment { count, report: () })
+        ))
+    }
+}
+
+impl<C: HandshakeConnection> CryptoOutput for ConnectionFamily<C> {
+    fn move_output_to<'v>(view: Pin<&mut HandshakeView<'v, C>>, level: CryptoLevel)
+    where
+        Self: 'v,
+    {
+        let view = view.get_mut();
+        if let Err(source) = view.interact(|transport| transport.move_output_to(level)) {
+            let error = view.access_error(source);
+            view.defer(error);
+        }
+    }
+}
