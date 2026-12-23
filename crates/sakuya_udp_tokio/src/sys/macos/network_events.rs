@@ -32,6 +32,8 @@ const ADDRESS_DELETED: u32 = 3;
 /// `KEV_INET_SIFBRDADDR` and `KEV_INET6_NEW_RTADV_ADDR`: the codes from
 /// [`ADDRESS_NEW`] to this are about addresses.
 const LAST_OF_ADDRESSES: u32 = 5;
+/// `KEV_INET_SIFNETMASK`. For IPv6, this code is about a router.
+const V4_MASK_SET: u32 = 6;
 
 /// `KEV_DL_SIFFLAGS`
 const FLAGS_SET: u32 = 1;
@@ -79,6 +81,7 @@ impl NetworkEvent {
                     Some(address_gone(of_addresses, message).unwrap_or(Self::Changed))
                 }
                 ADDRESS_NEW..=LAST_OF_ADDRESSES => Some(Self::Changed),
+                V4_MASK_SET if of_addresses == INET => Some(Self::Changed),
                 _ => None,
             },
             _ => None,
@@ -201,17 +204,18 @@ mod tests {
 
     #[test]
     fn an_address_that_is_new_or_different_is_a_change() {
-        for subclass in [1, 6] {
-            for code in [1, 2, 4, 5] {
+        // The last IPv4 one is the network mask.
+        for (subclass, codes) in [(1, &[1, 2, 4, 5, 6][..]), (6, &[1, 2, 4, 5])] {
+            for &code in codes {
                 let message = address_event(subclass, code, &[0; 28]);
                 let read = NetworkEvent::read(&message);
                 assert_eq!(read, Some(NetworkEvent::Changed), "{subclass} {code}");
             }
-            // An address in conflict, a router, and others.
-            for code in [0, 6, 7] {
-                let message = address_event(subclass, code, &[0; 28]);
-                assert_eq!(NetworkEvent::read(&message), None, "{subclass} {code}");
-            }
+        }
+        // An address in conflict, a router, and others.
+        for (subclass, code) in [(1, 0), (1, 7), (6, 0), (6, 6), (6, 7)] {
+            let message = address_event(subclass, code, &[0; 28]);
+            assert_eq!(NetworkEvent::read(&message), None, "{subclass} {code}");
         }
     }
 
