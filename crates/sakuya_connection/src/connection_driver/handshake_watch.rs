@@ -8,7 +8,7 @@ use futures_util::{future::AbortHandle, task::AtomicWaker};
 use nitori_driver::{need::Cap, structure::KeyAddress};
 use std::sync::{Arc, OnceLock, Weak};
 
-use super::{ConnectionComposition, ConnectionDriver};
+use super::{ConnectionComposition, ConnectionDriver, PartsRetainedOf};
 use crate::v1::{
     OpenStart, application_handles::atomic_caps::RecordCloseCap, handshake::Handshake,
 };
@@ -45,6 +45,23 @@ impl Owner {
         }
     }
 
+    /// Give the handshake up, as dropping its owner does.
+    pub(crate) fn abandon(&self) {
+        if let Some(signal) = self.signal.upgrade()
+            && signal.end.set(End::Abandoned).is_ok()
+        {
+            signal.task.wake();
+        }
+    }
+
+    /// Whether the handshake was given up, and the driver has yet to close
+    /// the connection for it.
+    pub(crate) fn abandoned(&self) -> bool {
+        self.signal
+            .upgrade()
+            .is_some_and(|signal| matches!(signal.end.get(), Some(End::Abandoned)))
+    }
+
     pub(crate) fn matches<C: ConnectionComposition>(&self, driver: &ConnectionDriver<C>) -> bool {
         driver
             .handshake_watch
@@ -55,11 +72,7 @@ impl Owner {
 
 impl Drop for Owner {
     fn drop(&mut self) {
-        if let Some(signal) = self.signal.upgrade()
-            && signal.end.set(End::Abandoned).is_ok()
-        {
-            signal.task.wake();
-        }
+        self.abandon();
     }
 }
 
@@ -72,6 +85,7 @@ impl Watch {
     pub(super) fn new<C: ConnectionComposition>(
         open: &mut OpenStart<C::Choices>,
         versions: crate::v1::handshake::version::VersionParameters<C::Protocol>,
+        outside: Arc<PartsRetainedOf<C::Choices, C::Protocol>>,
     ) -> (Self, Handshake<C>) {
         let signal = Arc::new(Signal::default());
         let owner = Owner {
@@ -83,7 +97,7 @@ impl Watch {
                 signal,
                 cancellation,
             },
-            Handshake::new(owner, open, versions),
+            Handshake::new(owner, open, versions, outside),
         )
     }
 }

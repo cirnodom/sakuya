@@ -24,7 +24,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_handshake::quic::{ClientHandshake, ResizeError, ServerHandshake};
-use sakuya_stream_v1::connection::CloseReason;
+use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 
 use super::{
     AddressValidation, CLIENT_DCID, ClientChoices, ClientDriver, FirstFlight, MessageLimits, Outer,
@@ -102,6 +102,57 @@ fn abandoning_before_the_first_poll_ends_the_unsent_client() {
     };
     assert!(matches!(&*reason, LocalCloseCause::HandshakeAbandoned));
     assert!(common::take_sent().is_empty());
+}
+
+#[test]
+fn a_handshake_given_up_while_it_is_kept_ends_the_unsent_client() {
+    reset();
+    let fixture = client();
+    let Started {
+        mut driver,
+        mut handshake,
+    } = fixture.started;
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    let wakes = outer.wakes();
+    handshake.abandon();
+    assert!(outer.wakes() > wakes);
+    // The driver writes the reason. Until then nothing else is done with it.
+    assert!(handshake.close_reason().is_none());
+    assert_eq!(
+        handshake.interact(&mut driver, |_| ()),
+        Err(HandshakeAccessError::Closed)
+    );
+    assert!(outer.poll(&mut driver).is_ready());
+    assert!(poll_now(std::future::poll_fn(|cx| handshake.poll_stopped(cx))).is_ready());
+    let Some(CloseReason::Local(reason)) = handshake.close_reason() else {
+        panic!("this endpoint gave its handshake up");
+    };
+    assert!(matches!(&*reason, LocalCloseCause::HandshakeAbandoned));
+    assert!(common::take_sent().is_empty());
+}
+
+#[test]
+fn the_close_reason_is_that_of_the_own_connection_also_without_its_driver() {
+    reset();
+    let first = client();
+    let other = client();
+    let Started { driver, handshake } = first.started;
+    let other_handle = ConnectionHandle::new(Rc::new(RefCell::new(other.started.driver)));
+    other_handle.close(common::AppClose(5));
+    assert!(handshake.close_reason().is_none());
+    let Some(CloseReason::Local(reason)) = other.started.handshake.close_reason() else {
+        panic!("the application closed the other connection");
+    };
+    assert!(matches!(
+        &*reason,
+        LocalCloseCause::Application(common::AppClose(5))
+    ));
+    drop(driver);
+    assert!(matches!(
+        handshake.close_reason(),
+        Some(CloseReason::Aborted(AbortCause::DriverDropped))
+    ));
 }
 
 #[test]

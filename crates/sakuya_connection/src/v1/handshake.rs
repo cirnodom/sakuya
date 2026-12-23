@@ -35,7 +35,10 @@ use sakuya_wire_v1::{parameters::ParametersOf, transport_parameters::TransportPa
 use snafu::{ResultExt as _, Snafu};
 
 use crate::{
-    connection_driver::{ConnectionComposition, ConnectionDriver, handshake_watch::Owner},
+    connection_driver::{
+        BasePartRetained, ConnectionComposition, ConnectionDriver, PartsRetainedOf,
+        handshake_watch::Owner,
+    },
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     kind,
     protocol::{ProtocolList, VersionOf},
@@ -45,7 +48,7 @@ use crate::{
 };
 
 use super::{
-    Choices, OpenStart, ServerSide,
+    Choices, CloseCauseOf, OpenStart, ServerSide,
     advancing::HandshakeInputs,
     application_handles::connection::ConnectionHandle,
     close::LocalCloseCause,
@@ -71,6 +74,9 @@ pub struct Started<C: ConnectionComposition> {
 #[must_use = "dropping unfinished handshake work requests connection closure"]
 pub struct Handshake<C: ConnectionComposition> {
     owner: Owner,
+    /// What the connection's parts keep outside its tree, the reason it closed
+    /// for among it. It stays when the driver is gone.
+    outside: Arc<PartsRetainedOf<C::Choices, C::Protocol>>,
     versions: VersionParameters<C::Protocol>,
     first_message: FirstMessage,
     cancelled: Abortable<Pending<()>>,
@@ -116,9 +122,11 @@ impl<C: ConnectionComposition> Handshake<C> {
         owner: Owner,
         open: &mut OpenStart<C::Choices>,
         versions: VersionParameters<C::Protocol>,
+        outside: Arc<PartsRetainedOf<C::Choices, C::Protocol>>,
     ) -> Self {
         Self {
             owner,
+            outside,
             first_message: mem::replace(&mut open.first_message, FirstMessage::ReadElsewhere),
             versions,
             cancelled: Abortable::new(pending(), open.handshake_cancellation.take_registration()),
@@ -131,6 +139,24 @@ impl<C: ConnectionComposition> Handshake<C> {
     /// replaces its wake registration.
     pub fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         Pin::new(&mut self.cancelled).poll(cx).map(|_| ())
+    }
+
+    /// The reason this handshake's own connection closes or closed for, from
+    /// the moment the first one is recorded, or `None` while it is open.
+    ///
+    /// It needs neither the driver nor a handle, so it is also there once the
+    /// driver is gone, and is never the reason of another connection.
+    pub fn close_reason(&self) -> Option<CloseReason<CloseCauseOf<C::Choices, C::Protocol>>> {
+        <C::Protocol as BasePartRetained<C::Choices, C::Protocol>>::base(&self.outside)
+            .lend(|kept| kept.and_then(|kept| kept.first_reason()))
+    }
+
+    /// Gives the handshake up, as dropping it does: the connection closes at
+    /// its driver's next poll, and takes no other operation of this handshake.
+    /// Nothing happens once a server's handshake completed, or when the
+    /// connection has a reason to close already.
+    pub fn abandon(&mut self) {
+        self.owner.abandon();
     }
 
     /// Whether the handshake result has been published. This is separate
@@ -190,7 +216,8 @@ pub enum HandshakeAccessError {
     /// The authority belongs to a different instance, even if it has the same type.
     #[snafu(display("the handshake belongs to another connection"))]
     DifferentConnection,
-    /// A reason for closure is already recorded or the open node has ended.
+    /// A reason for closure is already recorded, the open node has ended or
+    /// the handshake was given up.
     #[snafu(display("the connection is no longer open"))]
     Closed,
     /// The underlying driver rejected the operation.
@@ -246,6 +273,9 @@ where
             } else {
                 HandshakeAccessError::DifferentConnection
             });
+        }
+        if self.owner.abandoned() {
+            return Err(HandshakeAccessError::Closed);
         }
         let mut change = None;
         let result = driver

@@ -280,7 +280,7 @@ impl<C, F, A> ConnectionHandleRemains<C, F, A> {
 
     /// The first reason the connection closed for, also while the state has
     /// not heard of it.
-    fn first_reason(&self) -> Option<CloseReason<C>> {
+    pub(crate) fn first_reason(&self) -> Option<CloseReason<C>> {
         self.first_close.reason().or_else(|| self.closed.clone())
     }
 

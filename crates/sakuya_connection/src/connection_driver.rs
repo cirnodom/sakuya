@@ -36,6 +36,7 @@ pub use kept::{
     RetainPart, Retained,
 };
 
+use alloc::sync::Arc;
 use core::{
     future::Future,
     pin::Pin,
@@ -143,8 +144,8 @@ pub struct ConnectionDriver<C: ConnectionComposition> {
     /// finishes, or an entry after a panic drops it.
     tree: Tree<C>,
     /// What the protocol parts keep outside the tree, one cell per part in
-    /// protocol order, taken as the driver was made.
-    outside: PartsRetainedOf<C::Choices, C::Protocol>,
+    /// protocol order, taken as the driver was made. The handshake shares it.
+    outside: Arc<PartsRetainedOf<C::Choices, C::Protocol>>,
     /// The waker of the last poll, woken after a panic in an operation.
     outer: Option<Waker>,
     /// The driving future's wait for a close, while the application's
@@ -192,12 +193,13 @@ where
             sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     {
         let mut starts = kind::split_for_root::<T, P>(start);
-        let versions = P::handshake_parameters(&mut starts.open);
-        let open = P::open_start_mut(&mut starts.open);
-        let (watch, handshake) = handshake_watch::Watch::new::<C>(open, versions);
         let mut driver = Driver::new(clock, starts.root, args, ConnectionPriority::Normal);
         let root = KeyAddress::here();
-        let outside = P::retain(&mut driver);
+        let outside = Arc::new(P::retain(&mut driver));
+        let versions = P::handshake_parameters(&mut starts.open);
+        let open = P::open_start_mut(&mut starts.open);
+        let (watch, handshake) =
+            handshake_watch::Watch::new::<C>(open, versions, Arc::clone(&outside));
         let started = driver.lend::<_, StartInitialPath<T, P>, _>(&root, |requests| {
             start_connection::<T, P, StartPosition<C::Driver, T, P>>(
                 requests,
