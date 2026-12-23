@@ -27,5 +27,8 @@ RUSTFLAGS="--cfg sakuya_loom" cargo test --release
   last exit reports the refusal once.
 - A claim racing an exit suppresses both handoff and refusal reporting.
 - Both receivers can claim and process their own copies.
+- A decision taken out of a candidate decides alone, whatever becomes of the
+  candidate left behind, and still suppresses or allows the handoff when it
+  races the exit of the other candidate.
 - When the routing domain does not admit the Initial, the candidates exit
   without requesting a reflow copy.

@@ -222,23 +222,36 @@ fn a_core_kept_by_a_record_is_charged_until_its_block_is_freed() {
 }
 
 #[test]
-fn a_datagram_claimed_before_the_post_keeps_no_core_and_is_never_handed_off() {
+fn a_datagram_posted_without_its_decision_keeps_no_core_and_is_handed_off_only_if_unclaimed() {
     let (mut queue, quota) = charged(BLOCK + RECORD, 64 * BLOCK);
     let sink = UnclaimedSink::default();
-    let claimed = || {
+    let poster = queue.poster();
+    let post = || {
         let probe = Probe::new();
         route(&[7; 10], sink.policy(), &sink, &[&probe]);
         let mut candidate = probe.candidate();
-        candidate.claim_in_place();
-        candidate
+        let decision = candidate.take_decision();
+        assert!(decision.undecided() && !candidate.undecided());
+        assert_eq!(decision.route_match(), candidate.route_match());
+        let posted = poster.post(&arrived(&[7; 10]), candidate);
+        // whatever became of the post, nothing is decided yet
+        assert_eq!(sink.handed(), 0);
+        (posted, decision)
     };
-    assert_eq!(queue.poster().post(&arrived(&[7; 10]), claimed()), Ok(()));
+    let (posted, decision) = post();
+    assert_eq!(posted, Ok(()));
     assert_eq!(quota.used(), BLOCK + RECORD);
-    // refused for want of room, it is lost
-    let refused = queue.poster().post(&arrived(&[7; 10]), claimed());
-    assert_eq!(refused, Err(PostRefusedError::AreaFull));
-    let discarded = queue.lock().discard_front();
-    drop(discarded);
-    assert_eq!(quota.used(), 0);
+    decision.claim();
+    let (posted, decision) = post();
+    assert_eq!(posted, Err(PostRefusedError::AreaFull));
+    decision.claim();
     assert_eq!(sink.handed(), 0);
+    let closed = queue.lock().close();
+    drop(closed);
+    let (posted, decision) = post();
+    assert_eq!(posted, Err(PostRefusedError::Closed));
+    drop(decision);
+    assert_eq!(sink.handed(), 1);
+    drop(queue);
+    assert_eq!(quota.used(), 0);
 }

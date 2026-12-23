@@ -3,8 +3,9 @@
 
 mod support;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, mpsc};
+use std::time::Duration;
 
 use sakuya_datagram_routing_v1::claim::candidate::DatagramClaimCandidate;
 use sakuya_datagram_routing_v1::claim::deliverer::DatagramDeliverer;
@@ -361,4 +362,113 @@ fn a_datagram_without_room_is_lost_and_one_after_the_receiver_closed_is_handed_o
     drop(queue);
     route();
     assert_eq!(handed_off(), 2);
+}
+
+/// Knows every datagram for its receiver's: takes the decision, and claims
+/// unless the queue turns out to be closed.
+struct DecidingDeliverer {
+    poster: MutexDatagramDeliveryPoster<Datagram, TestLink, CountedHandoff>,
+    closed: AtomicBool,
+}
+
+impl DatagramDeliverer<Datagram, TestLink> for DecidingDeliverer {
+    type Handoff = CountedHandoff;
+
+    fn deliver(
+        &self,
+        datagram: &ReceivedDatagram<&[u8], TestLink>,
+        mut candidate: DatagramClaimCandidate<Datagram, Local, CountedHandoff>,
+    ) {
+        let decision = candidate.take_decision();
+        if self.poster.post(datagram, candidate) == Err(PostRefusedError::Closed) {
+            self.closed.store(true, Ordering::Relaxed);
+            drop(decision);
+        } else {
+            decision.claim();
+        }
+    }
+}
+
+/// Gives its candidate to another thread to decide.
+struct SendingDeliverer(mpsc::Sender<DatagramClaimCandidate<Datagram, Local, CountedHandoff>>);
+
+impl DatagramDeliverer<Datagram, TestLink> for SendingDeliverer {
+    type Handoff = CountedHandoff;
+
+    fn deliver(
+        &self,
+        _datagram: &ReceivedDatagram<&[u8], TestLink>,
+        candidate: DatagramClaimCandidate<Datagram, Local, CountedHandoff>,
+    ) {
+        self.0.send(candidate).unwrap();
+    }
+}
+
+// The queue closes and another receiver of the same datagram decides, both
+// while the first one posts: the datagram is handed off exactly when the
+// queue was closed and the other did not want it.
+#[test]
+fn a_datagram_posted_as_the_queue_closes_is_queued_claimed_or_handed_off() {
+    let dcid = [0x55; 8];
+    let packet = initial(dcid);
+    let arrival = link(1);
+    for round in 0..400 {
+        let other_claims = round % 2 == 0;
+        let queue =
+            MutexDatagramDeliveryQueue::<Datagram, TestLink, CountedHandoff>::new(AREA).unwrap();
+        let deciding = Arc::new(DecidingDeliverer {
+            poster: queue.poster(),
+            closed: AtomicBool::new(false),
+        });
+        let (sender, receiver) = mpsc::channel();
+        let index = CountedIndex::new();
+        let matcher = || {
+            RouteMatcher::new(
+                MatchAssociation::InitialDcid(NonEmptyCid::try_from(&dcid[..]).unwrap()),
+                PacketForms::ALL,
+                VERSION,
+            )
+        };
+        let _registrations = [
+            index.register(
+                matcher(),
+                Arc::new(SendingDeliverer(sender)) as Arc<CountedTarget>,
+            ),
+            index.register(matcher(), Arc::clone(&deciding) as Arc<CountedTarget>),
+        ];
+        let handed_off = Arc::new(CountHandOffs::default());
+        let router = DatagramRouter::new(
+            index,
+            ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
+        )
+        .with_initial_acceptance(InitialAcceptance::new(NoReceivers, Arc::clone(&handed_off)));
+        let start = &Barrier::new(3);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                router.route(datagram(&packet, &arrival));
+            });
+            scope.spawn(|| {
+                start.wait();
+                drop(queue);
+            });
+            scope.spawn(move || {
+                start.wait();
+                let candidate = receiver
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("the datagram is routed to both");
+                if other_claims {
+                    candidate.claim();
+                } else {
+                    drop(candidate);
+                }
+            });
+        });
+        let unwanted = deciding.closed.load(Ordering::Relaxed) && !other_claims;
+        assert_eq!(
+            handed_off.0.load(Ordering::Relaxed),
+            usize::from(unwanted),
+            "round {round}"
+        );
+    }
 }

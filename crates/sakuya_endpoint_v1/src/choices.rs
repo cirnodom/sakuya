@@ -234,16 +234,29 @@ impl<E: EndpointChoices> DatagramDeliverer<DatagramOf<E>, LinkOf<E>> for Endpoin
         datagram: &ReceivedDatagram<&[u8], LinkOf<E>>,
         mut candidate: CandidateOf<E>,
     ) {
-        if let Some(attempt) = &self.attempt {
-            match attempt.judge(datagram, candidate.route_match().interpretation()) {
-                Judgment::Claim => candidate.claim_in_place(),
-                Judgment::LeaveToReader => {}
-                Judgment::Decline => return,
-            }
+        let judgment = self
+            .attempt
+            .as_ref()
+            .map_or(Judgment::LeaveToReader, |attempt| {
+                attempt.judge(datagram, candidate.route_match().interpretation())
+            });
+        let decision = match judgment {
+            Judgment::Claim => Some(candidate.take_decision()),
+            Judgment::LeaveToReader => None,
+            Judgment::Decline => return,
+        };
+        let posted = self.poster.post(datagram, candidate);
+        // Only now is it known whether a receiver is there. The entry is
+        // still found for a moment after the receiver closed, and what comes
+        // then is for a new attempt.
+        if let Some(decision) = decision
+            && posted != Err(PostRefusedError::Closed)
+        {
+            decision.claim();
         }
         // A closed queue has no receiver left to count for, and a refusal
         // of the incoming quota is counted where the quota is.
-        if self.poster.post(datagram, candidate) == Err(PostRefusedError::AreaFull) {
+        if posted == Err(PostRefusedError::AreaFull) {
             self.accounts.count_receive_area_full();
         }
     }
@@ -328,6 +341,13 @@ impl<E: EndpointChoices> ConnectionDatagramReceiver<E> {
             judging.set(reader);
         }
         self.queue.lock().stop_charging();
+        self.initial.take()
+    }
+
+    /// Takes the entry under the client's first destination connection ID out
+    /// of the receiver of an attempt that goes on.
+    #[cfg(test)]
+    pub(crate) fn test_take_initial(&mut self) -> Option<RegistrationOf<E>> {
         self.initial.take()
     }
 

@@ -295,6 +295,28 @@ fn a_claim_racing_an_exit_suppresses_reflow() {
 }
 
 #[test]
+fn a_decision_taken_out_decides_against_a_racing_exit() {
+    for wanted in [false, true] {
+        loom::model(move || {
+            let provider = Arc::new(Collect::new(true));
+            let [mut one, two] = two_candidates(true, &provider);
+            let decision = one.candidate.take_decision();
+            // the queued record goes with the decided candidate
+            let read = thread::spawn(move || drop(one));
+            let exit = thread::spawn(move || drop(two));
+            if wanted {
+                decision.claim();
+            } else {
+                drop(decision);
+            }
+            read.join().unwrap();
+            exit.join().unwrap();
+            provider.assert_callbacks(usize::from(!wanted), 0);
+        });
+    }
+}
+
+#[test]
 fn both_claims_process_independent_copies() {
     loom::model(|| {
         let provider = Arc::new(Collect::new(true));

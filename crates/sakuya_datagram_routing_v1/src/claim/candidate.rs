@@ -14,7 +14,9 @@ use super::shared::{ClaimCore, CoreArc};
 /// bytes and stores no judgment state: whoever holds it judges with its own
 /// state, on its own copy of the datagram. The mechanism builds every
 /// candidate of a datagram before delivering any of them; nothing else can
-/// create one, and it cannot be cloned.
+/// create one, and it cannot be cloned. Its decision can be [taken
+/// out](Self::take_decision) as a candidate of its own, which leaves this
+/// one without a say.
 ///
 /// It has two decisions: [`claim`](Self::claim) says the holder wants the
 /// datagram; dropping it says the holder does not. Not wanting is the same
@@ -58,14 +60,31 @@ impl<Inner, Local, Handoff: UnclaimedHandoff<Inner>> DatagramClaimCandidate<Inne
         self.claim_in_place();
     }
 
+    /// Takes the decision out of the candidate: the one returned decides for
+    /// both, and the one left behind is decided, so that neither its claim nor
+    /// its drop says anything more about the datagram.
+    ///
+    /// A deliverer that can tell that the datagram is its receiver's keeps the
+    /// decision while it [posts](super::queue::DatagramDeliveryPoster::post)
+    /// the datagram with the decided candidate. It claims once the queue took
+    /// the datagram, or lost it for want of room, so that the reflow copy goes
+    /// at once instead of waiting for the receiver to read. When the queue
+    /// turns out to be [closed](super::queue::PostRefusedError::Closed), it
+    /// drops the decision, and the datagram is one nobody here wanted.
+    #[must_use = "dropping the decision says that the datagram is not wanted"]
+    pub fn take_decision(&mut self) -> Self
+    where
+        Local: Clone,
+    {
+        Self {
+            core: self.core.take(),
+            route: self.route.clone(),
+        }
+    }
+
     /// Claims as [`claim`](Self::claim) does and leaves a decided candidate
     /// behind, whose drop says nothing more about the datagram.
-    ///
-    /// A deliverer that can tell that the datagram is its receiver's claims
-    /// this way before it [posts](super::queue::DatagramDeliveryPoster::post)
-    /// it: the reflow copy goes at once instead of waiting for the receiver
-    /// to read.
-    pub fn claim_in_place(&mut self) {
+    pub(super) fn claim_in_place(&mut self) {
         if let Some(core) = self.core.take() {
             core.claim();
         }

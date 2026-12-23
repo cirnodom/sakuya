@@ -363,3 +363,22 @@ fn others_cannot_fill_the_receiver_of_a_handed_off_attempt() {
         assert_eq!(datagram.payload().as_ref(), own.as_slice());
     }
 }
+
+// The entry can lead to an attempt that is gone for a moment: the receiver
+// closes before the entry is revoked, and a lookup under way may have found
+// the entry before that.
+#[test]
+fn a_datagram_delivered_after_the_attempt_was_dropped_starts_the_next() {
+    let (routing, mut queue) = Routing::new();
+    let mut born = registered(&routing, &mut queue);
+    let entry = born.receiver.test_take_initial();
+    drop(born);
+
+    let again = packet(LongPacketType::Initial, SCID, 1200);
+    routing.route(&again);
+    let current = routing.current(&mut queue);
+    assert_eq!(current.datagram().payload().as_ref(), again.as_slice());
+    current.discard();
+    drop(entry);
+    assert_nothing_for_the_host(&routing, &mut queue);
+}

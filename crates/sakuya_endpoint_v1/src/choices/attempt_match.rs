@@ -34,7 +34,8 @@ pub(super) struct AttemptMatch<E: EndpointChoices> {
 /// What a deliverer does with a datagram and its candidate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Judgment {
-    /// The datagram is the receiver's: claim it, then queue it.
+    /// The datagram is the receiver's: queue it, and claim it unless the
+    /// receiver is gone.
     Claim,
     /// The receiver judges as it reads: queue the datagram undecided.
     LeaveToReader,
