@@ -9,7 +9,7 @@ use kasen_handshake::{
     server::engine::{
         FirstClientHello, ServerHandshakeCapability, ServerHandshakeCompleted,
         ServerHandshakeSteps, ServerHelloWriteOutcome, ServerHelloWritten, ServerTransport,
-        TicketWriteOutcome, read_first_client_hello,
+        read_first_client_hello,
     },
 };
 use nitori_call::LentAccess;
@@ -43,14 +43,6 @@ pub trait ServerConnection<E: ServerHandshakeSteps>: ServerHandshakeCapability<E
     fn complete<'v>(
         view: Pin<&mut Self::ReceiverView<'v>>,
         completed: ServerHandshakeCompleted<E::Crypto, E::Target>,
-    ) -> Result<(), TransportError<E, Self>>
-    where
-        Self: 'v;
-
-    /// Report a ticket issuance failure without undoing the handshake.
-    fn ticket_failed<'v>(
-        view: Pin<&mut Self::ReceiverView<'v>>,
-        error: &E::TicketIssueError,
     ) -> Result<(), TransportError<E, Self>>
     where
         Self: 'v;

@@ -217,7 +217,7 @@ fn a_probe_timeout_reports_recovery_metrics_without_an_ack() {
 }
 
 #[test]
-fn server_ticket_issue_failure_reports_event_and_keeps_connection_open() {
+fn server_ticket_issue_failure_keeps_connection_open() {
     use std::sync::Arc;
 
     use kasen_handshake::{
@@ -266,15 +266,6 @@ fn server_ticket_issue_failure_reports_event_and_keeps_connection_open() {
     poll_and_deliver(&so, &mut server, &cr, &cl);
 
     let recorded = events::recorded(Role::Server);
-    assert!(
-        recorded.iter().any(|event| matches!(
-            event,
-            Recorded::SessionTicketIssueFailed { reason }
-                if reason.contains("ticket sealing failed")
-                    && reason.contains("ticket table full")
-        )),
-        "expected SessionTicketIssueFailed with root cause: {recorded:?}"
-    );
     assert!(
         !recorded
             .iter()

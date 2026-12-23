@@ -218,6 +218,4 @@ pub trait ServerTransport: Transport {
         exporter: Self::Exporter,
         facts: ServerHandshakeFacts<Self::Target>,
     ) -> Result<(), HandshakeOperationError<Self::Error>>;
-    /// Report an individual ticket issuance failure.
-    fn ticket_failed(&mut self, error: &(dyn core::error::Error + 'static));
 }

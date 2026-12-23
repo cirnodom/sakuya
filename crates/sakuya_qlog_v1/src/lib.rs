@@ -636,20 +636,6 @@ where
             data.str("message", &message);
         });
     }
-
-    /// qlog has no event of its own for it: a warning of the main schema,
-    /// whose message carries the failure and its source chain.
-    fn session_ticket_issue_failed(&mut self, _: I, reason: &(dyn core::error::Error + 'static)) {
-        let mut message = format!("session ticket issue failed: {reason}");
-        let mut current = reason.source();
-        while let Some(source) = current {
-            let _ = write!(message, ": {source}");
-            current = source.source();
-        }
-        self.event("loglevel:warning", |data| {
-            data.str("message", &message);
-        });
-    }
 }
 
 /// The packets of a connection of the list of parts `L` are written as the

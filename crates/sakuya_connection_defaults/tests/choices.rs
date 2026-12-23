@@ -121,7 +121,6 @@ impl<I> ConnectionEvents<I> for CustomEvents {
         _: &dyn core::fmt::Display,
     ) {
     }
-    fn session_ticket_issue_failed(&mut self, _: I, _: &(dyn core::error::Error + 'static)) {}
 }
 
 #[derive(Default)]

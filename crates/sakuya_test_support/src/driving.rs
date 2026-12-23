@@ -155,7 +155,7 @@ where
     C: HandshakeConnection<Choices: V1Choices<Side = Self>>,
     Self: ServerSide + CommonSide<AlertError = E::AlertError>,
     H: ServerHandshakeTypes,
-    E: ServerHandshakeSteps<TicketIssueError: Error + 'static> + 'static,
+    E: ServerHandshakeSteps + 'static,
     for<'a, 'v> C::Interaction<'a, 'v>:
         ServerTransport<Target = E::Target, Exporter = Exporter<E::Crypto>>,
 {

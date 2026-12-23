@@ -25,7 +25,7 @@ use crate::{
         common_choices::CommonSide,
         crypto::HandshakeWindow,
         error::V1ConnectionErrorOf,
-        events::{ConnectionEvents, EventInitiator, PacketEvents},
+        events::{EventInitiator, PacketEvents},
         keys::OneRttProtection,
         state_choices::StateSide,
     },
@@ -253,17 +253,5 @@ where
         self.change = Some(crate::v1::continuation::Change::Establish);
         self.progress = Progress::Complete;
         Ok(())
-    }
-
-    fn ticket_failed(&mut self, error: &(dyn core::error::Error + 'static)) {
-        if self.progress == Progress::Complete
-            && <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED
-        {
-            self.fields.with_events(|fields| {
-                if let Some(events) = fields.events.active() {
-                    events.session_ticket_issue_failed(fields.clock.now(), error);
-                }
-            });
-        }
     }
 }

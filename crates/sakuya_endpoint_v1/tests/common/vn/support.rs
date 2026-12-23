@@ -134,7 +134,6 @@ impl<I, L> ConnectionEvents<I> for ObservedEvents<L> {
     fn version_information(&mut self, _: I, _: &[Version], _: Version) {}
     fn alpn_information(&mut self, _: I, _: Option<&[u8]>) {}
     fn preferred_address_connect_failed(&mut self, _: I, _: SocketAddr, _: &dyn fmt::Display) {}
-    fn session_ticket_issue_failed(&mut self, _: I, _: &(dyn core::error::Error + 'static)) {}
 }
 
 fn long_header_version(bytes: &[u8]) -> Option<Version> {

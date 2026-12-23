@@ -47,8 +47,7 @@ pub struct ServerHandshake<C, E, S = Rc<RefCell<ConnectionDriver<C>>>>
 where
     C: HandshakeConnection,
     S: SharedConnection<Composition = C> + 'static,
-    E: ServerHandshakeSteps<AlertError = Alert<C>, TicketIssueError: core::error::Error + 'static>
-        + 'static,
+    E: ServerHandshakeSteps<AlertError = Alert<C>> + 'static,
     for<'a, 'v> C::Interaction<'a, 'v>:
         ServerQuic<Target = E::Target, Exporter = Exporter<E::Crypto>>,
 {
@@ -61,8 +60,7 @@ where
     C: HandshakeConnection,
     SideOf<C>: ServerSide,
     S: SharedConnection<Composition = C> + 'static,
-    E: ServerHandshakeSteps<AlertError = Alert<C>, TicketIssueError: core::error::Error + 'static>
-        + 'static,
+    E: ServerHandshakeSteps<AlertError = Alert<C>> + 'static,
     for<'a, 'v> C::Interaction<'a, 'v>:
         ServerQuic<Target = E::Target, Exporter = Exporter<E::Crypto>>,
 {
@@ -260,7 +258,7 @@ impl<C, S, E> server::ServerConnection<E> for Host<C, S, ServerData>
 where
     C: HandshakeConnection,
     S: SharedConnection<Composition = C>,
-    E: ServerHandshakeSteps<TicketIssueError: core::error::Error + 'static>,
+    E: ServerHandshakeSteps,
     for<'a, 'v> C::Interaction<'a, 'v>:
         ServerQuic<Target = E::Target, Exporter = Exporter<E::Crypto>>,
 {
@@ -309,19 +307,6 @@ where
         };
         view.get_mut().apply(|transport| {
             transport.complete_server(completed.one_rtt_receive, completed.exporter, facts)
-        })
-    }
-
-    fn ticket_failed<'v>(
-        view: ServerView<'_, 'v, C, S>,
-        error: &E::TicketIssueError,
-    ) -> Result<(), Failure<C>>
-    where
-        Self: 'v,
-    {
-        view.get_mut().apply(|transport| {
-            transport.ticket_failed(error);
-            Ok(())
         })
     }
 }

@@ -22,10 +22,10 @@ use kasen_handshake::{
     server::{
         engine::{
             Negotiated, ReadFirstClientHello, ServerHandshakeCompleted, ServerHandshakeSteps,
-            ServerHelloWritten, ServerTransport, TicketIssueError,
+            ServerHelloWritten, ServerTransport,
         },
         targets::SelectedTarget,
-        ticket::{SealTicketError, TicketState},
+        ticket::TicketState,
     },
 };
 use nitori_call::{LentCall, Receiver, ReceiverFamily};
@@ -58,7 +58,6 @@ enum Event {
     ServerComplete {
         resumed: bool,
     },
-    TicketTableFull,
 }
 
 struct Side {
@@ -336,7 +335,6 @@ where
     E: ServerHandshakeSteps<
             Target = &'static str,
             Crypto = <ServerEngine as ServerHandshakeSteps>::Crypto,
-            TicketIssueError = <ServerEngine as ServerHandshakeSteps>::TicketIssueError,
         >,
 {
     fn handshake_keys<'v>(
@@ -379,23 +377,6 @@ where
         view.record(Event::ServerComplete {
             resumed: completed.resumed,
         });
-        Ok(())
-    }
-
-    fn ticket_failed<'v>(
-        view: View<'_, 'v>,
-        error: &<ServerEngine as ServerHandshakeSteps>::TicketIssueError,
-    ) -> Result<(), !>
-    where
-        Self: 'v,
-    {
-        assert!(matches!(
-            error,
-            TicketIssueError::Seal {
-                source: SealTicketError::TableFull,
-            }
-        ));
-        view.record(Event::TicketTableFull);
         Ok(())
     }
 }
@@ -542,14 +523,14 @@ fn exchange(
     ));
     let before_tickets = server.events.len();
     assert!(matches!(poll!(write, server), Poll::Ready(Ok(()))));
+    assert_eq!(server.events.len(), before_tickets);
     if matches!(tickets, Tickets::TableFull) {
-        assert_eq!(server.events[before_tickets..], [Event::TicketTableFull]);
+        // The only ticket could not be issued, so nothing was written.
         assert!(server.output.is_empty());
         assert!(poll!(read, client).is_pending());
         assert_eq!(client.events, expected);
         return;
     }
-    assert_eq!(server.events.len(), before_tickets);
     assert!(!server.output.is_empty());
     assert!(
         server
@@ -613,7 +594,7 @@ fn one_ticket(clock: &tls::TlsClock, capacity: usize) -> tls::ServerTickets {
 }
 
 #[test]
-fn a_full_ticket_table_is_reported_without_failing_the_completed_handshake() {
+fn a_full_ticket_table_does_not_fail_the_completed_handshake() {
     let clock = tls::tls_clock();
     exchange(
         tls::client_engine(&clock, 1),

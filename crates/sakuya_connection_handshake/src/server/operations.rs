@@ -47,8 +47,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns a TLS alert or a transport failure. A failure to issue an
-/// individual ticket is reported to [`ServerConnection::ticket_failed`].
+/// Returns a TLS alert or a transport failure. A ticket that cannot be issued
+/// is skipped, and the next one is written.
 #[nitori_call::call]
 pub async fn tickets<E, W>(
     host: &mut impl LentAccess<Family = W>,
@@ -58,11 +58,7 @@ where
     E: ServerHandshakeSteps,
     W: ServerConnection<E>,
 {
-    while let Some((outcome, next)) = E::write_next_ticket(state, host).await? {
-        if let TicketWriteOutcome::Failed(error) = outcome {
-            host.with(|view| W::ticket_failed(view.into_pin(), &error))
-                .map_err(|source| HandshakeError::Transport { source })?;
-        }
+    while let Some((_, next)) = E::write_next_ticket(state, host).await? {
         state = next;
     }
     Ok(())
