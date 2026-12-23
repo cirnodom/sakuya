@@ -52,7 +52,7 @@ use sakuya_link::{BindingId, LinkId, ReceivedDatagram};
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::common::{
-    self, PendingClientEngine, PendingServerEngine, TestClock, TestLink,
+    self, TestClock, TestLink, UncompletedClientHandshake, UncompletedServerHandshake,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{Alternative, In, List, List0, Next, Sum0};
@@ -185,11 +185,11 @@ macro_rules! send_choices {
 
 send_choices!(
     SendClientChoices,
-    v1::Client<PendingClientEngine, common::TestTokenSink, ContinueOnRetry>
+    v1::Client<UncompletedClientHandshake, common::TestTokenSink, ContinueOnRetry>
 );
 send_choices!(
     SendServerChoices,
-    v1::Server<PendingServerEngine, common::TestNewTokenIssuer>
+    v1::Server<UncompletedServerHandshake, common::TestNewTokenIssuer>
 );
 
 fn cid(bytes: &[u8; 8]) -> ConnectionId {

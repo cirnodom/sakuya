@@ -9,7 +9,6 @@ description = "What sakuya's tests and test programs share: test certificates, a
 [features]
 native-driver = [
     "driving",
-    "dep:nitori_call",
     "dep:nitori_driver",
     "sakuya_connection/test-util",
     "dep:sakuya_datagram_routing_v1",
@@ -27,7 +26,6 @@ handshake-state = [
 ]
 
 [dependencies]
-nitori_call = { workspace = true, optional = true, features = ["std"] }
 nitori_driver = { workspace = true, optional = true }
 sakuya_connection = { workspace = true, optional = true }
 sakuya_connection_handshake = { workspace = true, optional = true }
@@ -53,7 +51,6 @@ time.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 nitori_bytes.workspace = true
-nitori_call = { workspace = true, features = ["std"] }
 nitori_driver.workspace = true
 nitori_io = { workspace = true, features = ["std"] }
 nitori_sync = { workspace = true, features = ["std"] }

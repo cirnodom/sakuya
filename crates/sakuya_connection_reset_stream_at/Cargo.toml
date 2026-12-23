@@ -25,7 +25,6 @@ snafu.workspace = true
 sakuya_connection_handshake.workspace = true
 kasen_handshake.workspace = true
 futures-util.workspace = true
-nitori_call.workspace = true
 nitori_crypto.workspace = true
 nitori_crypto_aws_lc.workspace = true
 nitori_driver_timer.workspace = true

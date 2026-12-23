@@ -1,6 +1,8 @@
 //! A clock, an outer waker and a log for the tests, all on the test's thread.
 #![allow(dead_code)]
-use sakuya_connection::v1::common_choices::{CommonHostChoices, V1Choices};
+use sakuya_connection::v1::common_choices::{
+    ClientHandshakeTypes, CommonHostChoices, ServerHandshakeTypes, V1Choices,
+};
 use sakuya_connection::v1::state_choices::{StateHostChoices, StateMakerChoices};
 use std::{
     cell::{Cell, RefCell},
@@ -17,20 +19,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use kasen_handshake::{
-    client::engine::{
-        ClientHandshakeCapability, ClientHandshakeSteps, ClientTransport, EarlyDataOffered,
-        EncryptedExtensionsRead, ServerFinishedRead, ServerHelloRead, ServerHelloReadOutcome,
-    },
-    engine::HandshakeError,
-    schedule::OneRttSendTrafficSecret,
-    server::engine::{
-        FirstClientHello, ReadFirstClientHelloError, ServerHandshakeCapability,
-        ServerHandshakeCompleted, ServerHandshakeSteps, ServerHelloWriteOutcome,
-        ServerHelloWritten, ServerTransport, TicketWriteOutcome,
-    },
-};
-use nitori_call::LentAccess;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     clock::{ConnectionChoices, MonotonicClock},
@@ -556,157 +544,23 @@ impl Future for TestLinkEnded {
     }
 }
 
-/// The start state of a server's handshake engine that never gets past
-/// its first step: every step waits forever.
-pub struct PendingServerEngine;
+/// The types of a server's handshake that no test completes: it gives no
+/// exporter, no alert and no target. There is no value of it.
+pub enum UncompletedServerHandshake {}
 
-impl ServerHandshakeSteps for PendingServerEngine {
-    type Crypto = AwsLcBackend;
+impl ServerHandshakeTypes for UncompletedServerHandshake {
+    type Exporter = ();
+    type AlertError = !;
     type Target = ();
-    type AlertError = ReadFirstClientHelloError;
-    type TicketIssueError = !;
-    type HelloRetryRequestWrittenState = ();
-    type RetriedClientHelloReadState = ();
-    type ServerHelloWrittenState = ();
-    type ServerFinishedWrittenState = ();
-    type ServerHandshakeCompletedState = ();
-
-    async fn write_server_hello<W: ServerHandshakeCapability<()>>(
-        self,
-        _: FirstClientHello,
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<
-        ServerHelloWriteOutcome<(), (), ()>,
-        HandshakeError<ReadFirstClientHelloError, <W as ServerTransport<()>>::Error>,
-    > {
-        core::future::pending().await
-    }
-
-    async fn read_retried_client_hello<W: ServerHandshakeCapability<()>>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(), HandshakeError<ReadFirstClientHelloError, <W as ServerTransport<()>>::Error>>
-    {
-        core::future::pending().await
-    }
-
-    async fn write_retried_server_hello<W: ServerHandshakeCapability<()>>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<
-        (ServerHelloWritten<()>, ()),
-        HandshakeError<ReadFirstClientHelloError, <W as ServerTransport<()>>::Error>,
-    > {
-        core::future::pending().await
-    }
-
-    async fn write_server_finished<W: ServerHandshakeCapability<()>>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<
-        (OneRttSendTrafficSecret, ()),
-        HandshakeError<ReadFirstClientHelloError, <W as ServerTransport<()>>::Error>,
-    > {
-        core::future::pending().await
-    }
-
-    async fn read_client_finished<W: ServerHandshakeCapability<()>>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<
-        (ServerHandshakeCompleted<AwsLcBackend, ()>, ()),
-        HandshakeError<ReadFirstClientHelloError, <W as ServerTransport<()>>::Error>,
-    > {
-        core::future::pending().await
-    }
-
-    async fn write_next_ticket<W: ServerHandshakeCapability<()>>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<
-        Option<(TicketWriteOutcome<!>, ())>,
-        HandshakeError<ReadFirstClientHelloError, <W as ServerTransport<()>>::Error>,
-    > {
-        core::future::pending().await
-    }
 }
 
-/// The start state of a client's handshake engine that never gets past
-/// its first step: every step waits forever.
-pub struct PendingClientEngine;
+/// The types of a client's handshake that no test completes, as for
+/// [`UncompletedServerHandshake`].
+pub enum UncompletedClientHandshake {}
 
-impl ClientHandshakeSteps for PendingClientEngine {
-    type Crypto = AwsLcBackend;
+impl ClientHandshakeTypes for UncompletedClientHandshake {
+    type Exporter = ();
     type AlertError = !;
-    type ClientHelloWrittenState = ();
-    type HelloRetryRequestReadState = ();
-    type RetriedClientHelloWrittenState = ();
-    type ServerHelloReadState = ();
-    type EncryptedExtensionsReadState = ();
-    type ServerFinishedReadState = ();
-    type ClientHandshakeCompletedState = ();
-
-    async fn write_client_hello<W: ClientHandshakeCapability>(
-        self,
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(Option<EarlyDataOffered>, ()), HandshakeError<!, <W as ClientTransport>::Error>>
-    {
-        core::future::pending().await
-    }
-
-    async fn read_server_hello<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<ServerHelloReadOutcome<(), ()>, HandshakeError<!, <W as ClientTransport>::Error>>
-    {
-        core::future::pending().await
-    }
-
-    async fn write_retry_client_hello<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(), HandshakeError<!, <W as ClientTransport>::Error>> {
-        core::future::pending().await
-    }
-
-    async fn read_retried_server_hello<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(ServerHelloRead, ()), HandshakeError<!, <W as ClientTransport>::Error>> {
-        core::future::pending().await
-    }
-
-    async fn read_encrypted_extensions<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(EncryptedExtensionsRead, ()), HandshakeError<!, <W as ClientTransport>::Error>>
-    {
-        core::future::pending().await
-    }
-
-    async fn read_server_finished<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<
-        (ServerFinishedRead<AwsLcBackend>, ()),
-        HandshakeError<!, <W as ClientTransport>::Error>,
-    > {
-        core::future::pending().await
-    }
-
-    async fn write_client_finished<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(), HandshakeError<!, <W as ClientTransport>::Error>> {
-        core::future::pending().await
-    }
-
-    async fn read_tickets<W: ClientHandshakeCapability>(
-        (): (),
-        _: &mut impl LentAccess<Family = W>,
-    ) -> Result<!, HandshakeError<!, <W as ClientTransport>::Error>> {
-        core::future::pending().await
-    }
 }
 
 /// The choices of the tests' compositions.
@@ -716,7 +570,7 @@ impl ConnectionChoices for Mine {
     type Link = TestLink;
 }
 impl V1Choices for Mine {
-    type Side = sakuya_connection::v1::Server<PendingServerEngine, TestNewTokenIssuer>;
+    type Side = sakuya_connection::v1::Server<UncompletedServerHandshake, TestNewTokenIssuer>;
     type Host = Self;
 }
 impl StateMakerChoices for Mine {
