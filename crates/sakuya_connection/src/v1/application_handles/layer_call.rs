@@ -17,9 +17,9 @@
 //!
 //! So code that runs while the connection is borrowed never drops such a
 //! handle or future there. That is the code of the host's strategies and
-//! observers, and that of every waker: a waker queues its task, and leaves it
-//! to the executor to poll or drop the task later. The types cannot enforce
-//! it. The usual executors keep to it.
+//! observers, and that of every waker, as it is woken and as it is dropped: a
+//! waker queues its task, and leaves it to the executor to poll or drop the
+//! task later. The types cannot enforce it. The usual executors keep to it.
 
 #[cfg(test)]
 mod tests;

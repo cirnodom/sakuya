@@ -362,7 +362,10 @@ pub trait ResetStreamAt {
     ///
     /// # Errors
     ///
-    /// How the layer ended, if it did before.
+    /// How the layer ended, if it did before. Asked after the layer ended, it
+    /// may give that for a stream that was acknowledged in time, too, as
+    /// [`all_acknowledged`](sakuya_connection::v1::application_handles::stream::StreamWrite::all_acknowledged)
+    /// may.
     fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_>;
 }
 

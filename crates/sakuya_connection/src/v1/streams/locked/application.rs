@@ -721,7 +721,8 @@ where
     ///
     /// # Errors
     ///
-    /// How the layer ended, if it did before.
+    /// How the layer ended, if it did before. Asked after that, it may give
+    /// this for a stream that was acknowledged in time, too.
     pub fn poll_reliable_acknowledged(
         &mut self,
         registration: &mut Option<WakerRegistration>,
