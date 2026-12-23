@@ -6,7 +6,8 @@
 //! compares the outcome with a model of the header (RFC 9846 §4): a type
 //! QUIC does not carry, or Finished before the hash is known, is
 //! unexpected_message; a length above the limit fails with only the header
-//! consumed; a stream that ends within the message is decode_error. A
+//! consumed, as illegal_parameter, or as decode_error for Finished, whose
+//! length the hash gives; a stream that ends within the message is decode_error. A
 //! collected message is then read by the reader of its type, which must
 //! take all of it and must not answer unexpected_message.
 //!
@@ -15,13 +16,15 @@
 //!
 //! - the `&[u8]` and `Bytes` sources agree: both succeed and take the same
 //!   bytes, or both fail with the same error and alert;
-//! - a message read is written back byte for byte, `encoded_len` is the
-//!   length written, and the written bytes read back to an equal value, from
-//!   both sources; the value read from `Bytes`, written and read from a byte
-//!   slice, equals the value read from the byte slice;
+//! - a message read is written back byte for byte, except for a
+//!   ticket_lifetime above seven days, which reads as seven days,
+//!   `encoded_len` is the length written, and the written bytes read back to
+//!   an equal value, from both sources; the value read from `Bytes`, written
+//!   and read from a byte slice, equals the value read from the byte slice;
 //! - a failure answers decode_error, illegal_parameter or
 //!   unexpected_message (RFC 9846 §6), and unexpected_message exactly when
-//!   the type byte is not the reader's;
+//!   the type byte is not the reader's; only a hello also answers
+//!   protocol_version, and only a CertificateRequest missing_extension;
 //! - the header bounds the read: a message stated longer than the input is
 //!   decode_error, and a success takes exactly the stated length.
 #![no_main]
@@ -58,14 +61,27 @@ const SUITES: [CipherSuite; 2] = [
     CipherSuite::TLS_AES_256_GCM_SHA384,
 ];
 
-/// The alerts a reader may answer for a message it cannot accept: the two
-/// generic parse alerts and the alert for a message of the wrong type
-/// (RFC 9846 §6, §6.2).
-const READ_ALERTS: [AlertDescription; 3] = [
-    AlertDescription::DECODE_ERROR,
-    AlertDescription::ILLEGAL_PARAMETER,
-    AlertDescription::UNEXPECTED_MESSAGE,
-];
+/// The longest ticket_lifetime, in seconds (RFC 9846 §4.7.1).
+const SEVEN_DAYS: u32 = 7 * 24 * 60 * 60;
+
+/// Whether the reader of `message_type` may answer `alert` for a message it
+/// cannot accept: the two generic parse alerts, the alert for a message of
+/// the wrong type (RFC 9846 §6, §6.2), and those of one message:
+/// protocol_version for a hello of an older version (Appendix E.2) and
+/// missing_extension for a CertificateRequest without signature_algorithms
+/// (§9.2).
+fn may_answer(message_type: HandshakeType, alert: AlertDescription) -> bool {
+    match alert {
+        AlertDescription::DECODE_ERROR
+        | AlertDescription::ILLEGAL_PARAMETER
+        | AlertDescription::UNEXPECTED_MESSAGE => true,
+        AlertDescription::PROTOCOL_VERSION => {
+            [HandshakeType::CLIENT_HELLO, HandshakeType::SERVER_HELLO].contains(&message_type)
+        }
+        AlertDescription::MISSING_EXTENSION => message_type == HandshakeType::CERTIFICATE_REQUEST,
+        _ => false,
+    }
+}
 
 /// The outcome of one reader on some input: the bytes it took, or the
 /// alert it answered.
@@ -245,7 +261,32 @@ fn finished(input: &[u8], suite: CipherSuite) -> Outcome {
     outcome
 }
 
+/// Reads a NewSessionTicket. A ticket_lifetime above seven days reads as
+/// seven days (RFC 9846 §4.7.1): such a message must read as the one that
+/// states seven days, and that one is written back.
 fn new_session_ticket(input: &[u8]) -> Outcome {
+    let long = input.first() == Some(&HandshakeType::NEW_SESSION_TICKET.get())
+        && input
+            .get(4..8)
+            .is_some_and(|lifetime| lifetime > &SEVEN_DAYS.to_be_bytes()[..]);
+    if !long {
+        return ticket_as_stated(input);
+    }
+    let mut seven_days = input.to_vec();
+    seven_days[4..8].copy_from_slice(&SEVEN_DAYS.to_be_bytes());
+    let mut source = input;
+    let read = read_new_session_ticket(&mut source);
+    let mut seven_days_source = seven_days.as_slice();
+    match (read, read_new_session_ticket(&mut seven_days_source)) {
+        (Ok(read), Ok(seven_days)) => assert_eq!(read, seven_days),
+        (Err(read), Err(seven_days)) => assert_eq!(read.alert(), seven_days.alert()),
+        (read, _) => panic!("the lifetime changes whether it reads: {read:?}"),
+    }
+    assert_eq!(source.len(), seven_days_source.len());
+    ticket_as_stated(&seven_days)
+}
+
+fn ticket_as_stated(input: &[u8]) -> Outcome {
     read_both!(input, read_new_session_ticket(), |out, ticket| {
         write_new_session_ticket(out, ticket);
         ticket.encoded_len()
@@ -285,7 +326,7 @@ fn check_fixed(input: &[u8], expected: HandshakeType, len: usize, outcome: Outco
 /// header of `input`.
 fn check_header(input: &[u8], expected: HandshakeType, outcome: Outcome) {
     if let Err(alert) = outcome {
-        assert!(READ_ALERTS.contains(&alert), "{alert:?}");
+        assert!(may_answer(expected, alert), "{alert:?}");
     }
     match input.first() {
         None => assert_eq!(outcome, Err(AlertDescription::DECODE_ERROR)),
@@ -442,6 +483,9 @@ fn collect(input: &[u8], limits: MessageLimits, suite: Option<CipherSuite>) {
             let alert = error.alert();
             let expected_alert = match actual {
                 Collected::Unexpected => AlertDescription::UNEXPECTED_MESSAGE,
+                Collected::TooLong { .. } if input[0] == HandshakeType::FINISHED.get() => {
+                    AlertDescription::DECODE_ERROR
+                }
                 Collected::TooLong { .. } => AlertDescription::ILLEGAL_PARAMETER,
                 Collected::Truncated => AlertDescription::DECODE_ERROR,
                 Collected::Message(_) => unreachable!(),
@@ -461,7 +505,7 @@ fn collect(input: &[u8], limits: MessageLimits, suite: Option<CipherSuite>) {
         match outcome {
             Ok(taken) => assert_eq!(taken, encoded.len()),
             Err(alert) => {
-                assert!(READ_ALERTS.contains(&alert), "{alert:?}");
+                assert!(may_answer(message.handshake_type(), alert), "{alert:?}");
                 assert_ne!(alert, AlertDescription::UNEXPECTED_MESSAGE);
             }
         }
