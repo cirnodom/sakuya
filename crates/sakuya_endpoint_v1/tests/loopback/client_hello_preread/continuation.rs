@@ -99,7 +99,7 @@ fn only_choose_the_server_configuration_after_reading_a_fragmented_hello() {
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let driver = tokio::task::spawn_local(driver);
-        let (client_conn, client_task) = connect!(LargeClient, settings, handle, relay.relay_addr);
+        let (client_conn, client_task) = connect!(Client, settings, handle, relay.relay_addr);
 
         let ready = server.ready().await;
         let facts = ready.facts().clone();

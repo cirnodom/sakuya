@@ -179,29 +179,10 @@ impl ClientHandshakeConfig for LargeClientHelloStarts {
     }
 }
 
-struct LargeClientHost;
-sakuya_test_support::engine_handshake_types!(LargeClientHost, client ClientEngine);
-
-impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T>
-    for LargeClientHost
-{
-    type ApplicationError = AppClose;
-}
-impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T>
-    for LargeClientHost
-{
-}
-
-type LargeClientChoices =
-    ClientConnectionChoices<Udp, LargeClientHost, ClientTokens, ContinueOnRetry>;
-sakuya_connection::composition!(impl Send for LargeClientHost: LargeClientChoices => sakuya_v1_test_client);
-
-type LargeClient = ConnectingClient<LargeClientHost, Parts, ClientTokens, ContinueOnRetry>;
-
 fn large_client_config(
     labels: &Arc<RecordedLabels>,
 ) -> Configured<
-    ClientConfig<LargeClientChoices, Parts, ClientTokens, ContinueOnRetry>,
+    ClientConfig<ClientChoices, Parts, ClientTokens, ContinueOnRetry>,
     LargeClientHelloStarts,
 > {
     Configured::new(
@@ -213,7 +194,7 @@ fn large_client_config(
                 one_rtt: 16 * 1024 + 4,
             },
             thresholds(),
-            list![v1_config!(LargeClientChoices)],
+            list![v1_config!(ClientChoices)],
             ClientTokens::new(),
             ContinueOnRetry,
         )
@@ -428,7 +409,7 @@ fn fragmented_client_hello_preread_claims_continuations_once_and_starts_io() {
         let client_driver = tokio::task::spawn_local(client_driver);
 
         let (client_conn, client_task) =
-            connect!(LargeClient, settings, client_handle, relay.relay_addr);
+            connect!(Client, settings, client_handle, relay.relay_addr);
 
         let input = ready(&mut incoming).await;
         assert!(!input.facts().born_from_zero_rtt);
@@ -520,7 +501,7 @@ fn closing_returns_an_incoming_connection_with_a_partial_client_hello() {
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(driver);
-        let (connection, task) = connect!(LargeClient, settings, handle, relay.relay_addr);
+        let (connection, task) = connect!(Client, settings, handle, relay.relay_addr);
         let input = ready(&mut incoming).await;
         let facts = input.facts().clone();
         assert!(!facts.born_from_zero_rtt);
