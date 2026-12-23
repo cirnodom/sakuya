@@ -220,3 +220,27 @@ fn everything_and_a_route_are_read_from_the_kernel() {
             );
         });
 }
+
+#[test]
+fn a_read_that_failed_leaves_nothing_in_the_way_of_the_next() {
+    let mut requests = Requests::open().unwrap();
+    // A list that nobody receives: with it, some is left however few interfaces this
+    // host has.
+    requests
+        .ask(libc::RTM_GETLINK, libc::NLM_F_DUMP, &[0; LINK_BODY_SIZE])
+        .unwrap();
+    requests.buffer.truncate(HEADER_SIZE);
+    let error = requests.read_all().unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EMSGSIZE));
+
+    requests.buffer.resize(RECEIVE_SIZE, 0);
+    let left = receive(requests.socket.as_fd(), &mut requests.buffer);
+    assert_eq!(left, Err(Errno::EAGAIN));
+    let found = requests.read_all().unwrap();
+    assert!(
+        found
+            .iter()
+            .any(|update| matches!(update, Update::Interface(_, facts) if facts.name == "lo")),
+        "{found:?}"
+    );
+}

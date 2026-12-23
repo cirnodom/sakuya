@@ -71,11 +71,7 @@ impl NetworkWatch {
         Ok(Self {
             reports,
             buffer: Mutex::new(Vec::new()),
-            requests: Mutex::new(Requests {
-                socket: open_socket(0)?,
-                sequence: 0,
-                buffer: vec![0; RECEIVE_SIZE],
-            }),
+            requests: Mutex::new(Requests::open()?),
         })
     }
 
@@ -130,18 +126,7 @@ impl NetworkWatch {
     /// after it. Some may be older than what was read and undo it, but then
     /// the ones that make up for it follow.
     pub(crate) fn read_all(&self) -> io::Result<Vec<Update>> {
-        let mut requests = lock(&self.requests);
-        for _ in 0..READ_ATTEMPTS {
-            let mut found = Vec::new();
-            if requests.read(libc::RTM_GETLINK, LINK_BODY_SIZE, &mut found)?
-                && requests.read(libc::RTM_GETADDR, ADDRESS_BODY_SIZE, &mut found)?
-            {
-                return Ok(found);
-            }
-        }
-        Err(io::Error::other(
-            "the interfaces kept changing while they were read",
-        ))
+        lock(&self.requests).read_all()
     }
 
     /// Where the kernel sends datagrams from `port` to `peer`, given the local
@@ -169,6 +154,47 @@ impl NetworkWatch {
 }
 
 impl Requests {
+    fn open() -> io::Result<Self> {
+        Ok(Self {
+            socket: open_socket(0)?,
+            sequence: 0,
+            buffer: vec![0; RECEIVE_SIZE],
+        })
+    }
+
+    /// See [`NetworkWatch::read_all`].
+    fn read_all(&mut self) -> io::Result<Vec<Update>> {
+        for _ in 0..READ_ATTEMPTS {
+            let mut found = Vec::new();
+            if self.read_or_renew(libc::RTM_GETLINK, LINK_BODY_SIZE, &mut found)?
+                && self.read_or_renew(libc::RTM_GETADDR, ADDRESS_BODY_SIZE, &mut found)?
+            {
+                return Ok(found);
+            }
+        }
+        Err(io::Error::other(
+            "the interfaces kept changing while they were read",
+        ))
+    }
+
+    /// The same as [`read`](Self::read), but gets a new socket if that fails. The
+    /// kernel may not be done with the list then, and refuses to start another one on
+    /// the same socket until all of this one is received.
+    fn read_or_renew(
+        &mut self,
+        kind: u16,
+        body_size: usize,
+        found: &mut Vec<Update>,
+    ) -> io::Result<bool> {
+        let read = self.read(kind, body_size, found);
+        if read.is_err()
+            && let Ok(socket) = open_socket(0)
+        {
+            self.socket = socket;
+        }
+        read
+    }
+
     /// Asks for everything of one kind and puts it into `found`; `false`
     /// when it changed while the kernel listed it. The body of zeros asks for
     /// every interface and address family.
