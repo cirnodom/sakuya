@@ -28,6 +28,7 @@
 
 pub mod delivery;
 pub(super) mod driver;
+pub(super) mod initial_destination_driver;
 pub(super) mod local_driver;
 #[doc(hidden)]
 pub mod receive_driver;
@@ -301,13 +302,20 @@ impl<C: ConnectionIdIssuer> LocalConnectionIdIssuer<C> {
 /// destination connection ID of the client's first Initial packets.
 ///
 /// The connection node keeps it, apart from the datagram receiver it leads
-/// to: it lasts as long as the connection does, not the first logical path.
-/// A client's connection has none.
+/// to, and revokes it once neither Initial nor 0-RTT packets are read any
+/// more, the last ones that can carry that connection ID (RFC 9000 §7.2). A
+/// connection that begins to close before keeps it until its first logical
+/// path ends. A client's connection has none.
 pub struct InitialDestinationRegistration<R>(Option<R>);
 
 impl<R> InitialDestinationRegistration<R> {
     pub(super) fn new(registration: Option<R>) -> Self {
         Self(registration)
+    }
+
+    /// Drops the registration, which revokes it.
+    fn revoke(&mut self) {
+        drop(self.0.take());
     }
 
     /// Whether the connection keeps a registration.

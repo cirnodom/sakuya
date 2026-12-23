@@ -13,6 +13,8 @@ use sakuya_test_support::common;
 mod fixtures;
 #[path = "common/handshake_native.rs"]
 mod handshake;
+#[path = "native_v1_keys/initial_destination.rs"]
+mod initial_destination;
 #[path = "native_v1_keys/peer.rs"]
 mod peer;
 #[path = "native_v1_keys/receive.rs"]

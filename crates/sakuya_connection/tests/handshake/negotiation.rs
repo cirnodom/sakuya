@@ -10,6 +10,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         application_handles::established_layer::{AcceptStreams, OpenStreams, TryOpenStreamError},
+        connection_ids::InitialDestinationRegistration,
         driver_declarations::PacketNumbers,
         events::{CloseTrigger, ConnectionState, EventInitiator, KeyChange},
         handshake_done::HandshakeDoneSource,
@@ -319,6 +320,38 @@ fn a_client_and_a_server_complete_and_confirm_the_handshake() {
             datagram.len()
         );
     }
+}
+
+#[test]
+fn a_server_without_early_data_revokes_its_first_registration_with_its_initial_keys() {
+    let mut observed = Vec::new();
+    // the link loses the server's first flight: the client answers only what
+    // is sent again, and the server reads Initial packets until then
+    let options = Options {
+        server_loss: 2,
+        ..Options::default()
+    };
+    handshake(options, |run| {
+        let Some(server) = run.server() else {
+            return false;
+        };
+        let (reads_initial, registered) = server
+            .borrow_mut()
+            .operate(&KeyAddress::<ServerRoot, _>::here(), |view| {
+                let list_pat![initial, registration] = view.into_fields::<List![
+                    InitialKeySlot<InitialKeys<AwsLcBackend>>,
+                    InitialDestinationRegistration<()>
+                ]>();
+                (initial.has_receive_keys(), registration.is_registered())
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(registered, reads_initial);
+        observed.push(registered);
+        run.confirmed()
+    });
+    assert_eq!(observed.first(), Some(&true));
+    assert_eq!(observed.last(), Some(&false));
 }
 
 #[test]

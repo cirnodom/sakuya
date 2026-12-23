@@ -334,6 +334,7 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                     &server_routing,
                     first_local(&SERVER_CID, 0x5e),
                 );
+                args.initial_destination_registration = Some(());
                 if options.server_preferred_address_without_id.is_some() {
                     args.state.first_local_connection_id = FirstLocalConnectionId::ZeroLength;
                     args.state.local_connection_id_issuer = LocalConnectionIdIssuer::new(

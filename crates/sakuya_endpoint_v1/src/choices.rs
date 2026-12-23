@@ -265,7 +265,8 @@ impl<E: EndpointChoices> fmt::Debug for EndpointDeliverer<E> {
 ///
 /// While it is the receiver of an incoming attempt, it also holds the entry
 /// under the client's first destination connection ID. The connection takes
-/// that one over when it starts and keeps it as long as it lasts.
+/// that one over when it starts, and revokes it once no packet it reads can
+/// carry that connection ID.
 pub struct ConnectionDatagramReceiver<E: EndpointChoices> {
     queue: ReceiveQueueOf<E>,
     byte_capacity: usize,

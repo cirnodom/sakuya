@@ -174,6 +174,7 @@ pub use crate::v1::{
     close_request::driver::KeepApplicationCloseWaker,
     connection_ids::{
         driver::CancelPendingPeerIds,
+        initial_destination_driver::{RevokeInitialDestination, RevokeInitialDestinationWithPath},
         local_driver::{RefreshLocalConnectionIds, StartLocalConnectionIds},
         reset_token_driver::AddLinkPathToConnectionIds,
     },
@@ -514,6 +515,9 @@ nitori_driver::part! { pub
             NodeEnding<kind::SendSide<T, P>> => EndPreferredAddressSending<T, P>,
             KeysDiscarded<Initial> => RetireDiscardedInitialSpace<T, P>,
             KeysDiscarded<Handshake> => RetireDiscardedHandshakeSpace<T, P>,
+            KeysDiscarded<Initial> => RevokeInitialDestination<T, P, KeysDiscarded<Initial>, EarlyKeys>,
+            KeysDiscarded<ZeroRtt> => RevokeInitialDestination<T, P, KeysDiscarded<ZeroRtt>, EarlyKeys>,
+            NodeEnding<kind::LogicalPath<T, P>> => RevokeInitialDestinationWithPath<T, P>,
             KeysInstalled<Initial> => WakeHeldInputs<T, KeysInstalled<Initial>, P>,
             KeysInstalled<Handshake> => WakeHeldInputs<T, KeysInstalled<Handshake>, P>,
             KeysInstalled<ZeroRtt> => WakeHeldInputs<T, KeysInstalled<ZeroRtt>, P>,

@@ -32,10 +32,18 @@ struct InitialHoldRelay {
     relay_addr: SocketAddr,
     inject_tx: mpsc::UnboundedSender<Bytes>,
     release_initial: Arc<Notify>,
+    /// Forwards what the server sends.
+    replies: tokio::task::AbortHandle,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl InitialHoldRelay {
+    /// Loses what the server sends from now on, so that the client never
+    /// answers it.
+    fn lose_replies(&self) {
+        self.replies.abort();
+    }
+
     fn abort(self) {
         for task in self.tasks {
             task.abort();
@@ -140,6 +148,7 @@ async fn spawn_initial_hold_relay(
     (
         InitialHoldRelay {
             relay_addr,
+            replies: s2c.abort_handle(),
             inject_tx,
             release_initial,
             tasks: vec![c2s, flusher, injector, s2c],
@@ -397,51 +406,26 @@ fn a_server_can_read_the_client_hello_and_start_after_it_stops_new_admissions() 
 }
 
 #[test]
-fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
+fn a_late_initial_opens_another_attempt_once_the_connection_reads_none() {
     run(async {
         let server = server();
         let mut incoming = server.attempts;
         let (relay, first_initial_rx) = spawn_initial_hold_relay(server.address).await;
-
         let labels = Arc::new(RecordedLabels::default());
-        let mut parameters = TransportParameters::<Vec<u8>>::new();
-        parameters.set(MaxIdleTimeout::new(VarInt::from_u32(30_000)));
-        parameters.set(
-            sakuya_wire_v1::transport_parameters::integer::MaxAckDelay::new(VarInt::from_u32(
-                2_000,
-            ))
-            .unwrap(),
-        );
-        let client_cfg = client_config_on(
-            ClientStarts::new(&labels),
-            thresholds(),
-            list![
-                sakuya_endpoint_v1::v1::ConnectionConfig::<ClientChoices, Parts> {
-                    transport_parameters: parameters.known,
-                    ..Default::default()
-                }
-            ],
-        );
         let client = client_endpoint(endpoint_config());
-        let settings = client_cfg;
+        let settings = client_config(&labels);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
-
         let (client_conn, client_task) =
             connect!(Client, settings, client_handle, relay.relay_addr);
         let (dcid, scid) = within("captured client Initial CIDs", first_initial_rx)
             .await
             .unwrap();
         relay.release_initial.notify_one();
-
-        let input = registered(&mut incoming).await;
-        let input = within("the Initial arrives", input.initial_arrived())
-            .await
-            .unwrap();
-        let config = recording_server_config();
-        let (server_conn, server_task) = start_server!(input, config, RecordingServer);
+        let input = ready(&mut incoming).await;
+        let (server_conn, server_task) = start_server!(input, server.connection);
         within(
             "client handshake completes",
             client_conn.handshake_completed(),
@@ -455,14 +439,74 @@ fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
         .await
         .expect("server handshake completes");
 
-        // The attempt has started, so its Initial is the connection's from any address.
+        // The server processed a Handshake packet, which discarded its Initial
+        // keys, and there was no 0-RTT.
+        relay
+            .inject_tx
+            .send(long_packet(true, &dcid, &scid, 1200))
+            .unwrap();
+        let late = registered(&mut incoming).await;
+        assert!(!late.facts().born_from_zero_rtt);
+        drop(late);
+
+        // The connection itself goes on under the IDs it issued.
+        client_conn.close(AppClose(7));
+        within("client close", client_conn.closed()).await;
+        within("server close", server_conn.closed()).await;
+        within("client task ends", client_task).await.unwrap();
+        within("server task ends", server_task).await.unwrap();
+        drop(incoming);
+        relay.abort();
+        server.endpoint.close();
+        client.close();
+        let (server_service, server_driver) = server.drivers;
+        within("server admission ends", server_service)
+            .await
+            .unwrap();
+        within("server driver ends", server_driver).await.unwrap();
+        within("client driver ends", client_driver).await.unwrap();
+    });
+}
+
+#[test]
+fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
+    run(async {
+        let server = server();
+        let mut incoming = server.attempts;
+        let (relay, first_initial_rx) = spawn_initial_hold_relay(server.address).await;
+
+        let labels = Arc::new(RecordedLabels::default());
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
+        let (client_handle, client_driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let client_driver = tokio::task::spawn_local(client_driver);
+
+        let (client_conn, client_task) =
+            connect!(Client, settings, client_handle, relay.relay_addr);
+        let (dcid, scid) = within("captured client Initial CIDs", first_initial_rx)
+            .await
+            .unwrap();
+        relay.lose_replies();
+        relay.release_initial.notify_one();
+
+        let input = registered(&mut incoming).await;
+        let input = within("the Initial arrives", input.initial_arrived())
+            .await
+            .unwrap();
+        let config = recording_server_config();
+        let (server_conn, server_task) = start_server!(input, config, RecordingServer);
+
+        // The attempt has started, so its Initial is the connection's from any
+        // address, for as long as the connection reads Initial packets.
         let moved = bind();
         let elsewhere = within("another link to the server", moved.connect(server.address))
             .await
             .unwrap();
         let dropped = dropped_initials();
         send_on(&elsewhere, long_packet(true, &dcid, &scid, 1200)).await;
-        // It reads the datagram, whose Initial it has no keys for any more.
+        // It reads the datagram, whose Initial its keys do not open.
         within("the connection reads the Initial", async {
             while dropped_initials() == dropped {
                 tokio::task::yield_now().await;
@@ -475,7 +519,9 @@ fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
         )
         .await;
 
-        // Peer close puts the server into draining while its connection remains alive.
+        // Peer close puts the server into draining while its connection remains
+        // alive, before it processed a Handshake packet: it still had its
+        // Initial keys, and keeps the registration.
         client_conn.close(AppClose(7));
         within("client close", client_conn.closed()).await;
         within("server close", server_conn.closed()).await;

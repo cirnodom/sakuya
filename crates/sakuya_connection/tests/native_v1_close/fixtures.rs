@@ -103,6 +103,7 @@ impl Server {
             first_local(&SERVER_CID, 0x5e),
         );
         server_args.common.anti_amplification = AntiAmplificationFactor::new(2).unwrap();
+        server_args.initial_destination_registration = Some(());
         let (start, args) = server_args.into_driver_inputs();
         let started = ConnectionDriver::<ServerDriver>::start(
             TestClock,
@@ -127,6 +128,19 @@ impl Server {
 
     pub(super) fn poll(&mut self) -> Poll<sakuya_stream_v1::connection::CloseReason<ServerCause>> {
         self.outer.poll(&mut self.driver)
+    }
+
+    /// Whether the connection keeps its registration under the client's first
+    /// destination connection ID.
+    pub(super) fn keeps_initial_destination(&self) -> bool {
+        self.connection
+            .borrow_mut()
+            .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+                ViewField::<v1::connection_ids::InitialDestinationRegistration<()>>::field(&view)
+                    .is_registered()
+            })
+            .unwrap()
+            .expect("the connection has a root")
     }
 
     pub(super) fn add_link(&mut self, link: &TestLinkId, role: LinkPathInitialRole) {

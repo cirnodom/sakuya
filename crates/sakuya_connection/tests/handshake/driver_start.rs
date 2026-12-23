@@ -264,6 +264,16 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
         })
         .unwrap()
         .unwrap();
+    let is_registered = |driver: &mut nitori_driver::driver::Driver<ServerDriver>| {
+        driver
+            .operate(&KeyAddress::<Root, Root>::here(), |view| {
+                ViewField::<v1::connection_ids::InitialDestinationRegistration<()>>::field(&view)
+                    .is_registered()
+            })
+            .unwrap()
+            .unwrap()
+    };
+    assert!(is_registered(&mut driver));
     driver
         .operate(&KeyAddress::here(), |view| {
             let requests = view.requests;
@@ -275,15 +285,8 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
         .unwrap()
         .unwrap();
     assert!(receiver_poster.is_closed(), "the path owned the receiver");
-    driver
-        .operate(&KeyAddress::<Root, Root>::here(), |view| {
-            let registration =
-                ViewField::<v1::connection_ids::InitialDestinationRegistration<()>>::field(&view);
-            assert!(
-                registration.is_registered(),
-                "the connection keeps the registration past its first path"
-            );
-        })
-        .unwrap()
-        .unwrap();
+    assert!(
+        !is_registered(&mut driver),
+        "the registration ends with the path whose receiver it leads to"
+    );
 }
