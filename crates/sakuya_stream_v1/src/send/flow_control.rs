@@ -389,8 +389,11 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for FullCeilingAdmission {
 /// Splitting what is kept adds pieces past the ceiling: writes wait
 /// meanwhile, and each packet that carries the data, sent again or not,
 /// splits off one piece at most. So a peer that has the data declared lost
-/// over and over pays with a packet of this side for each piece, down to
-/// pieces of one byte.
+/// over and over gets a packet of this side for each piece, within the
+/// congestion window. A packet that the link refuses splits off
+/// a piece as well and is not sent; refused packets carry the lowest data
+/// again and again, so the pieces stop growing once a full batch of packets
+/// has no more to split.
 ///
 /// Multiple streams of one connection share a single `SharedSendBufferBudget`
 /// via [`BudgetedSendAdmission`] so that buffered, unacknowledged stream data
