@@ -59,3 +59,38 @@ jobs:
         run: |
           df -h /
           du -sh target 2>/dev/null || true
+
+  # The packages with system calls of their own, on the other systems they are for.
+  udp-platforms:
+    name: udp (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15]
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    # A check that fails does not keep the others from running.
+    steps:
+      - uses: actions/checkout@v7
+      - name: Show the pinned toolchain
+        run: |
+          rustup show
+          rustc --version --verbose
+      - name: Clippy
+        run: cargo clippy --locked -p sakuya_udp_macos -p sakuya_udp_tokio --all-targets -- -D warnings
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p sakuya_udp_macos -p sakuya_udp_tokio --no-fail-fast
+      - name: Documentation
+        if: ${{ !cancelled() }}
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --no-deps -p sakuya_udp_macos -p sakuya_udp_tokio
+      # It exits with 77 where it cannot run them, which fails here too.
+      - name: Tests that change interfaces
+        if: ${{ !cancelled() }}
+        run: scripts/test_macos_interfaces.sh
