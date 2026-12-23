@@ -285,15 +285,20 @@ where
             // it raised the limit: a raise before this leaves credit and
             // nothing is registered, one after it clears what is
             let blocked = self.shared.with_set(&mut self.publish, |set, _| {
+                if let Some(ended) = &set.end {
+                    return Err(LayerEndedError::new(ended.clone()));
+                }
                 let limit = connection.limit();
                 let blocked = connection.available() == VarInt::ZERO;
                 if blocked {
                     set.connection.data_blocked_signal.on_write_blocked(limit);
                 }
-                blocked
+                Ok(blocked)
             });
-            if blocked {
-                return Poll::Pending;
+            match blocked {
+                Ok(true) => return Poll::Pending,
+                Ok(false) => {}
+                Err(ended) => return Poll::Ready(Err(ended.into())),
             }
         }
     }

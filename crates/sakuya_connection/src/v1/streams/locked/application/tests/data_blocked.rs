@@ -6,6 +6,10 @@
 //! thread could see it: once the write was held back, when it keeps its
 //! waker under the part's lock, before it looks at the limit. The test's
 //! waker takes the frame for the driver the first time it is cloned.
+//!
+//! The end of the layer may come in between as well. The test's waker ends
+//! the layer the first time it is dropped, which is where the write lets its
+//! last registration go, once it holds no lock.
 
 use core::{
     cell::{Cell, RefCell},
@@ -16,10 +20,12 @@ use core::{
 use super::*;
 
 thread_local! {
-    /// The set the driver's side takes MAX_DATA through.
+    /// The set the driver's side changes.
     static SET: RefCell<Option<Set>> = const { RefCell::new(None) };
     /// Whether the next clone of the waker takes MAX_DATA first.
     static ARMED: Cell<bool> = const { Cell::new(false) };
+    /// Whether the next drop of the waker ends the layer first.
+    static ENDS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The driver's MAX_DATA of 60, taken the first time the waker is cloned
@@ -38,7 +44,19 @@ fn clone(_: *const ()) -> RawWaker {
 
 fn ignore(_: *const ()) {}
 
-static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, ignore, ignore, ignore);
+/// The end of the layer, the first time a waker is dropped once this is
+/// asked for.
+fn dropped(_: *const ()) {
+    if ENDS.with(|ends| ends.replace(false)) {
+        SET.with(|set| {
+            let mut set = set.borrow_mut();
+            lent(set.as_mut().expect("kept for the driver"))
+                .layer_ended(&mut publisher(), idle_end());
+        });
+    }
+}
+
+static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, ignore, ignore, dropped);
 
 fn raising_waker() -> Waker {
     // SAFETY: the functions of the table never read the data pointer, and
@@ -75,6 +93,48 @@ fn a_write_the_limit_was_raised_for_in_between_asks_for_no_data_blocked() {
     assert!(
         !published.contains(&StreamIntentKey::DataBlocked),
         "the write was not held back at 60: {published:?}"
+    );
+    drop(writer);
+    SET.with(|kept| kept.borrow_mut().take());
+}
+
+/// The connection's credit is used up and a write waits for more; the layer
+/// ends as the write, polled again, has looked at its part and not yet at the
+/// set. It gives the end at once, and asks for nothing of a layer that is gone.
+#[test]
+fn a_write_the_layer_ends_for_in_between_gives_the_end() {
+    let (set, layer, intake, _publish) = client(1000, 30);
+    SET.with(|kept| *kept.borrow_mut() = Some(set));
+    let (writer, _reader) = layer.try_open_bi().expect("a stream");
+    let mut writer = writer.with_send_options(Urgency::default(), AnyActiveLinkPath);
+    let mut input = Bytes::from(vec![1; 50]);
+    assert_eq!(
+        poll_write(&mut writer, &mut input, Waker::noop()),
+        Poll::Ready(30)
+    );
+    let waker = raising_waker();
+    assert!(poll_write(&mut writer, &mut input, &waker).is_pending());
+    intake.published();
+    let options = *writer.send_options_mut();
+    ENDS.with(|ends| ends.set(true));
+    let written = writer.poll_write_with(
+        &mut Context::from_waker(&waker),
+        &mut input,
+        options.parameters(),
+        options.destination(),
+    );
+    assert!(
+        !ENDS.with(Cell::get),
+        "the layer ended while the write was held back"
+    );
+    assert!(
+        matches!(written, Poll::Ready(Err(WriteError::LayerEnded { .. }))),
+        "{written:?}"
+    );
+    let published = intake.published();
+    assert!(
+        !published.contains(&StreamIntentKey::DataBlocked),
+        "the layer is gone: {published:?}"
     );
     drop(writer);
     SET.with(|kept| kept.borrow_mut().take());
