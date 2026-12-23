@@ -37,5 +37,6 @@ pub mod connection;
 pub mod credential;
 pub mod entry;
 pub mod established_layer;
+pub mod layer_call;
 pub mod shared_stream;
 pub mod stream;
