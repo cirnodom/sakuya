@@ -1440,6 +1440,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sakuya_udp_macos"
+version = "0.0.0"
+dependencies = [
+ "nix",
+ "rustix",
+ "snafu",
+]
+
+[[package]]
 name = "sakuya_udp_tokio"
 version = "0.0.0"
 dependencies = [

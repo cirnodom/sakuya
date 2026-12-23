@@ -1,0 +1,15 @@
+[package]
+name = "sakuya_udp_macos"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Network events and interface MTUs of macOS for sakuya's UDP links"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nix.workspace = true
+rustix.workspace = true
+snafu.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rustix = { workspace = true, features = ["fs"] }
