@@ -1466,6 +1466,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sakuya_udp_windows"
+version = "0.0.0"
+dependencies = [
+ "snafu",
+ "socket2",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "sakuya_v1_test_client"
 version = "0.0.0"
 dependencies = [
