@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  # The groups of scripts/check.sh, each on a runner of its own. In one job
+  # Groups of scripts/check.sh, each on a runner of its own. lint-per-package
+  # finds what the quicker lint group misses. In one job
   # the Clippy checks alone took 47 minutes, and compiling the tests with four
   # compilers at once ran the runner out of memory.
   verify:
@@ -20,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [lint, tests, tests-all-features]
+        group: [lint-per-package, tests, tests-all-features]
     env:
       CARGO_TERM_COLOR: always
       # Incremental artifacts are never reused on a fresh runner and only
@@ -31,7 +32,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       # The largest test executable takes about 11 GiB to compile, and with
       # another one beside it all the 16 GiB a runner has.
-      CARGO_BUILD_JOBS: ${{ matrix.group == 'lint' && 4 || 1 }}
+      CARGO_BUILD_JOBS: ${{ matrix.group == 'lint-per-package' && 4 || 1 }}
     steps:
       - uses: actions/checkout@v7
       - name: Show the pinned toolchain, build tools and memory

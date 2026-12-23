@@ -15,6 +15,11 @@ from pathlib import Path
 FIRST = "sakuya_interop"
 ALL = "workspace"
 PACKAGES = ["sakuya_connection", FIRST, "sakuya_var_int"]
+CI_GROUPS = ["lint-per-package", "tests", "tests-all-features"]
+# What the packages of the lint case depend on. Only the tests of the first use
+# sakuya_connection, so sakuya_link, which uses that package, does without it.
+DEPENDENCIES = {FIRST: [("sakuya_connection", "dev"), ("sakuya_var_int", None)],
+                "sakuya_link": [(FIRST, None)]}
 
 
 def fake_cargo():
@@ -34,6 +39,10 @@ def fake_cargo():
                 dict(id=n, name=n, manifest_path=str(root / "crates" / n / "Cargo.toml"))
                 for n in names
             ],
+            resolve=dict(nodes=[dict(id=n, deps=[
+                dict(pkg=dep, dep_kinds=[dict(kind=kind)])
+                for dep, kind in DEPENDENCIES.get(n, []) if dep in names
+            ]) for n in names]),
         )))
         return
 
@@ -46,6 +55,12 @@ def fake_cargo():
     name = ALL if "--workspace" in args else args[args.index("-p") + 1]
     with open("calls", "a") as log:
         print(json.dumps([name, jobs, threads, str(target)]), file=log)
+    if env["CASE"] == "lint":
+        with open("scopes", "a") as log:
+            print(*args[2:-3], file=log)
+        sys.exit(101 if " ".join(args[2:-3]) in env["FAIL"].split(",") else 0)
+    if env["CASE"] == "groups":
+        return
     scope = ["--workspace", "--all-targets", "--all-features"] if name == ALL else [
         "-p", name, "--all-targets"
     ]
@@ -103,6 +118,8 @@ class CheckScript(unittest.TestCase):
             workflows.mkdir(parents=True)
             shutil.copy(Path(__file__).parent.parent / ".github/workflows/ci.yml", workflows)
             names = [n for n in PACKAGES if n != FIRST or case != "missing"]
+            if case == "lint":
+                names.insert(2, "sakuya_link")
             (root / "Cargo.toml").write_text("[workspace.dependencies]\n")
             (root / "README.md").write_text("\n## Layout\n" + "".join(f"`crates/{n}`\n" for n in names))
             target = root / ("target" if case == "implicit" else "cold target")
@@ -122,13 +139,17 @@ class CheckScript(unittest.TestCase):
             if case == "groups":
                 self.groups(root, env)
                 return
+            if case == "lint":
+                self.lint(root, env)
+                return
             if case == "cancel":
                 self.cancel(root, env)
                 self.assertTrue((target / ".seed").exists())
                 self.assertFalse(list(root.glob(".clippy.*")))
                 return
-            result = subprocess.run(["bash", "scripts/check.sh"], cwd=root, env=env, timeout=30,
-                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            result = subprocess.run(["bash", "scripts/check.sh", *CI_GROUPS], cwd=root, env=env,
+                                    timeout=30, text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT)
             out = result.stdout
             self.assertNotIn("Traceback", out)
             self.assertNotIn("timed out waiting", out)
@@ -172,7 +193,7 @@ class CheckScript(unittest.TestCase):
                                  ["  " + label for label in failed], out)
 
     def cancel(self, root, env):
-        with subprocess.Popen(["bash", "scripts/check.sh"], cwd=root, env=env,
+        with subprocess.Popen(["bash", "scripts/check.sh", *CI_GROUPS], cwd=root, env=env,
                               start_new_session=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as proc:
             deadline = time.monotonic() + 5
@@ -201,6 +222,28 @@ class CheckScript(unittest.TestCase):
                 except ProcessLookupError:
                     pass
 
+    def lint(self, root, env):
+        workspace = "--workspace --all-targets"
+        packages = ["-p sakuya_connection", f"-p {FIRST}", "-p sakuya_link",
+                    "-p sakuya_link --all-targets", "-p sakuya_var_int",
+                    "-p sakuya_var_int --all-targets"]
+        labels = {workspace: "clippy workspace", workspace + " --all-features":
+                  "clippy workspace, all features",
+                  **{scope: "clippy libraries and programs" for scope in packages}}
+        for fail in ("", *labels):
+            with self.subTest(fail=fail):
+                (root / "scopes").unlink(missing_ok=True)
+                result = subprocess.run(["bash", "scripts/check.sh", "lint"], cwd=root,
+                                        env={**env, "FAIL": fail}, timeout=30, text=True,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                out = result.stdout
+                self.assertEqual(result.returncode, int(bool(fail)), out)
+                self.assertEqual((root / "scopes").read_text().splitlines(),
+                                 [workspace, *packages, workspace + " --all-features"], out)
+                if fail:
+                    self.assertEqual(out.split("Failed items:\n")[-1].splitlines(),
+                                     ["  " + labels[fail]], out)
+
     def groups(self, root, env):
         def items(*groups):
             result = subprocess.run(["bash", "scripts/check.sh", *groups], cwd=root, env=env,
@@ -214,17 +257,30 @@ class CheckScript(unittest.TestCase):
         parts = [items(group) for group in ("lint", "tests", "tests-all-features")]
         self.assertEqual([status for status, _, _ in parts], [0, 0, 0])
         self.assertEqual(sorted(item for _, part, _ in parts for item in part), sorted(everything))
+        status, per_package, _ = items("lint-per-package")
+        self.assertEqual(status, 0)
+        lint = set(parts[0][1])
+        self.assertEqual(set(per_package) - lint, {"== clippy per package"})
+        self.assertEqual(lint - set(per_package),
+                         {"== clippy workspace", "== clippy libraries and programs"})
+        status, both, _ = items("lint", "lint-per-package")
+        self.assertEqual(status, 0)
+        self.assertEqual(sorted(both), sorted(lint | set(per_package)))
         self.assertEqual(items("tests", "typo")[:2], (2, []))
 
-        # A workflow that leaves a group out fails the lint group.
+        # A workflow that leaves a group out fails both lint groups.
         workflow = root / ".github/workflows/ci.yml"
         workflow.write_text(workflow.read_text().replace(", tests-all-features]", "]"))
-        status, _, lines = items("lint")
-        self.assertEqual(status, 1)
-        self.assertEqual(lines[lines.index("Failed items:") + 1:], ["  CI groups"])
+        for group in ("lint", "lint-per-package"):
+            status, _, lines = items(group)
+            self.assertEqual(status, 1)
+            self.assertEqual(lines[lines.index("Failed items:") + 1:], ["  CI groups"])
 
     def test_groups(self):
         self.check("groups", "4")
+
+    def test_lint(self):
+        self.check("lint", "2")
 
     def test_interrupted_workers(self):
         self.check("cancel")
