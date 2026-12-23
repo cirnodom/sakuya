@@ -334,7 +334,7 @@ dependencies = [
 [[package]]
 name = "kasen_handshake"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/kasen?rev=261d3614b95f826cac13924baed5d5a7f0df0f44#261d3614b95f826cac13924baed5d5a7f0df0f44"
+source = "git+https://github.com/opengensokyonet/kasen?rev=3e848a61d1e33f74e71ac0a002d2bbcc2ac7782e#3e848a61d1e33f74e71ac0a002d2bbcc2ac7782e"
 dependencies = [
  "bytes",
  "hashbrown 0.17.1",
