@@ -22,7 +22,10 @@ use sakuya_connection::{
 };
 
 use super::{
-    super::{HandshakeConnectionError, HandshakeIo, ReceiveWindowError},
+    super::{
+        HandshakeConnectionError, HandshakeIo, ReceiveWindowError,
+        window::ReceiveWindowOperationError,
+    },
     fixtures::{
         client_capacities, client_tickets, poll_now, server_capacities, server_tickets, tls_clock,
     },
@@ -33,7 +36,7 @@ use super::{
     },
 };
 
-type Mistake = ServerHandshakeConfigurationError<ReceiveWindowError>;
+type Mistake = ServerHandshakeConfigurationError<ReceiveWindowOperationError<ReceiveWindowError>>;
 
 /// Starts the server's function, which finds a mistake.
 fn mistaken(
@@ -94,8 +97,10 @@ fn a_server_completes_once_its_windows_are_corrected() {
     assert!(matches!(
         mistake,
         ServerHandshakeConfigurationError::HandshakeWindow {
-            source: ReceiveWindowError::NotProvided {
-                level: CryptoLevel::Handshake
+            source: ReceiveWindowOperationError::Window {
+                source: ReceiveWindowError::NotProvided {
+                    level: CryptoLevel::Handshake
+                }
             }
         }
     ));

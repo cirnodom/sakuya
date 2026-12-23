@@ -13,6 +13,12 @@
 //! An error the connection itself finds closes it at once, as the reason
 //! [`LocalCloseCause::Handshake`](sakuya_connection::v1::close::LocalCloseCause::Handshake).
 //! The function gets the close reason back, which shares the original error.
+//!
+//! So does an error found once the handshake completed: bytes the peer sent at
+//! the Handshake level after its Finished, or a ticket that cannot be sent.
+//! Such a connection closed after the handshake completed, and the function
+//! returns `Ok(())` as for any other close from then on. The close reason
+//! tells the error.
 
 use core::marker::PhantomData;
 

@@ -33,7 +33,7 @@ use sakuya_stream_v1::connection::CloseReason;
 use super::{
     super::{
         ConnectionFamily, HandshakeConnectionError, HandshakeConnectionErrorOf, HandshakeIo,
-        HandshakeView, ReceiveWindowError,
+        HandshakeView, ReceiveWindowError, window::ReceiveWindowOperationError,
     },
     fixtures::{Wakes, client_capacities, poll_now, server_capacities},
     host::{
@@ -66,24 +66,26 @@ pub(super) fn visit<C: HandshakeConnection, R>(
     }
 }
 
+type WindowError = ReceiveWindowOperationError<ReceiveWindowError>;
+
 fn check<C: HandshakeConnection>(
     io: &mut HandshakeIo<C>,
     peer: &Peer<C>,
     reach: Reach,
     level: CryptoLevel,
     required: usize,
-) -> Result<(), ReceiveWindowError> {
+) -> Result<(), WindowError> {
     visit(io, peer, reach, |view| {
         ConnectionFamily::<C>::check_receive_window(view, level, required)
     })
 }
 
-fn too_small(level: CryptoLevel, capacity: usize, minimum: usize) -> ReceiveWindowError {
-    CryptoWindowError::from(CryptoCapacityError {
+fn too_small(level: CryptoLevel, capacity: usize, minimum: usize) -> WindowError {
+    ReceiveWindowError::from(CryptoWindowError::from(CryptoCapacityError {
         level,
         capacity,
         minimum,
-    })
+    }))
     .into()
 }
 
@@ -131,7 +133,7 @@ fn a_window_that_is_not_open_is_the_one_given() {
         for level in [CryptoLevel::Handshake, CryptoLevel::OneRtt] {
             assert_eq!(
                 check(&mut io, &client, reach, level, 6000),
-                Err(ReceiveWindowError::NotProvided { level })
+                Err(ReceiveWindowError::NotProvided { level }.into())
             );
         }
         io.set_handshake_window(HandshakeWindow::check(5999, 0).unwrap());
@@ -208,7 +210,7 @@ fn a_server_has_no_window_for_1_rtt_and_reads_its_first_message_itself() {
             start_server(server_capacities(), Vec::new(), ServerStart::default());
         assert_eq!(
             check(&mut io, &server, reach, CryptoLevel::OneRtt, 0),
-            Err(CryptoWindowError::Refused.into())
+            Err(ReceiveWindowError::from(CryptoWindowError::Refused).into())
         );
         visit(&mut io, &server, reach, |mut view| {
             type Server = ConnectionFamily<super::host::HostServer>;
@@ -226,7 +228,7 @@ fn another_connection_is_told_and_left_alone() {
         let (other, _other_io) = start_client(client_capacities());
         assert_eq!(
             check(&mut io, &other, reach, CryptoLevel::Handshake, 0),
-            Err(ReceiveWindowError::Access {
+            Err(ReceiveWindowOperationError::Access {
                 source: HandshakeAccessError::DifferentConnection
             })
         );

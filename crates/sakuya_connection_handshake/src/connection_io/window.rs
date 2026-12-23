@@ -28,6 +28,19 @@ pub(crate) enum ReceiveWindowError {
         /// Why not.
         source: CryptoWindowError,
     },
+}
+
+/// How an operation on the receive windows of a connection fails, where `E`
+/// is what may be wrong with the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(module)]
+pub(crate) enum ReceiveWindowOperationError<E: core::error::Error + 'static> {
+    /// The window does not do.
+    #[snafu(transparent)]
+    Window {
+        /// Why not.
+        source: E,
+    },
     /// The connection cannot be reached.
     #[snafu(display("cannot reach the connection of the handshake"))]
     Access {
@@ -93,27 +106,27 @@ impl<C: HandshakeConnection> HandshakeView<'_, C> {
     ///
     /// # Errors
     ///
-    /// [`ReceiveWindowError`], when the connection cannot be reached or left
-    /// the level.
+    /// [`ReceiveWindowOperationError`], when the connection cannot be reached
+    /// or left the level.
     pub(crate) fn ensure_initial_window(
         &mut self,
         window: InitialWindow,
-    ) -> Result<bool, ReceiveWindowError> {
+    ) -> Result<bool, ReceiveWindowOperationError<CryptoWindowError>> {
         let grew = self
             .interact(|transport| transport.ensure_initial_window(window))
-            .context(receive_window_error::AccessSnafu)??;
+            .context(receive_window_operation_error::AccessSnafu)??;
         Ok(grew)
     }
 }
 
 impl<C: HandshakeConnection> CryptoReceiveWindow for ConnectionFamily<C> {
-    type WindowError = ReceiveWindowError;
+    type WindowError = ReceiveWindowOperationError<ReceiveWindowError>;
 
     fn check_receive_window<'v>(
         view: Pin<&mut HandshakeView<'v, C>>,
         level: CryptoLevel,
         required: usize,
-    ) -> Result<(), ReceiveWindowError>
+    ) -> Result<(), Self::WindowError>
     where
         Self: 'v,
     {
@@ -125,11 +138,11 @@ impl<C: HandshakeConnection> CryptoReceiveWindow for ConnectionFamily<C> {
             CryptoLevel::OneRtt => one_rtt_window(transport, one_rtt, required).map(drop),
         });
         match checked {
-            Ok(checked) => checked,
+            Ok(checked) => Ok(checked?),
             // A connection that closed meanwhile is no mistake of the host.
             // The next operation reports it.
             Err(_) if view.closed().is_some() => Ok(()),
-            Err(source) => Err(ReceiveWindowError::Access { source }),
+            Err(source) => Err(ReceiveWindowOperationError::Access { source }),
         }
     }
 }
