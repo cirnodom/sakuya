@@ -64,6 +64,11 @@ impl Acknowledging {
     }
 
     pub(super) fn acknowledge(&self, peer: &mut Peer, over: &TestLinkId) {
+        peer.receive(over, &self.ack());
+    }
+
+    /// An ACK frame for every packet up to the largest that arrived.
+    fn ack(&self) -> Vec<u8> {
         let largest = self.0.expect("a packet arrived");
         let ack = AckFrame::from_packet_ranges(
             [PacketNumber::new(0).unwrap()..=largest],
@@ -73,7 +78,28 @@ impl Acknowledging {
         .unwrap();
         let mut payload = Vec::new();
         write_ack_frame(&mut payload, ack);
-        peer.receive(over, &payload);
+        payload
+    }
+
+    /// Lets the link `over` hold an answer and a datagram size probe in one
+    /// batch, of which it takes `count` datagrams when released. Everything
+    /// before them arrived and was acknowledged. The size of the probe.
+    fn await_probe_held(&mut self, peer: &mut Peer, over: &TestLinkId, count: usize) -> usize {
+        for _ in 0..20 {
+            advance_to(common::now() + ms(1));
+            self.take(peer);
+            common::plan_sends([SendOutcome::Hold(count)]);
+            // the ACK settles the probe before, which makes room for the next
+            let payload = [self.ack(), path_challenge()].concat();
+            peer.receive(over, &payload);
+            assert!(peer.sent().is_empty(), "the link holds what answers");
+            if let Some(probe) = flight(peer, over).1 {
+                return probe;
+            }
+            common::release_held_send();
+            peer.pending();
+        }
+        panic!("the active link path does not probe");
     }
 
     /// Acknowledge until the server sends nothing more.
@@ -267,21 +293,7 @@ fn a_datagram_size_probe_left_with_a_link_that_ends_after_its_recovery_layer_mov
     let candidate = link();
     let mut client = Acknowledging::default();
     peer.receive(&candidate, &path_challenge());
-    let probe = (0..20)
-        .find_map(|_| {
-            advance_to(common::now() + ms(1));
-            common::plan_sends([SendOutcome::Hold(1)]);
-            peer.receive(&original, &path_challenge());
-            let probe = flight(&mut peer, &original).1;
-            if probe.is_none() {
-                common::release_held_send();
-                peer.pending();
-                client.take(&mut peer);
-                client.acknowledge(&mut peer, &original);
-            }
-            probe
-        })
-        .expect("the active link path probes");
+    let probe = client.await_probe_held(&mut peer, &original, 1);
     assert!(probe > MIN_DATAGRAM_SIZE);
     let held = flight(&mut peer, &original).0;
     common::plan_sends([SendOutcome::Hold(usize::MAX)]);
@@ -313,21 +325,7 @@ fn a_datagram_left_in_the_pause_after_refusals_when_its_link_ends_is_not_in_flig
     let mut client = Acknowledging::default();
     peer.receive(&candidate, &path_challenge());
     // two datagrams in one filling: an answer and a datagram size probe
-    (0..20)
-        .find_map(|_| {
-            advance_to(common::now() + ms(1));
-            common::plan_sends([SendOutcome::Hold(usize::MAX)]);
-            peer.receive(&original, &path_challenge());
-            let probe = flight(&mut peer, &original).1;
-            if probe.is_none() {
-                common::release_held_send();
-                peer.pending();
-                client.take(&mut peer);
-                client.acknowledge(&mut peer, &original);
-            }
-            probe
-        })
-        .expect("the active link path probes");
+    client.await_probe_held(&mut peer, &original, usize::MAX);
     // its answer joins the batch once the link refused the first datagram
     peer.receive(&original, &path_challenge());
     common::refuse_every_send();
