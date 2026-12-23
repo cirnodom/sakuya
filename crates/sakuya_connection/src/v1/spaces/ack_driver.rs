@@ -135,10 +135,15 @@ impl<I: Copy, A: AckObligation<I>> AckFrameState<I> for DriverAckFrameState<'_, 
         self.journals.get(space)
     }
 
-    fn ack_written(&mut self, space: PacketNumberSpaceKind, largest: PacketNumber) -> AckDue<I> {
+    fn ack_written(
+        &mut self,
+        space: PacketNumberSpaceKind,
+        largest: PacketNumber,
+        ranges: usize,
+    ) -> AckDue<I> {
         *self.written = true;
         if let Some(journals) = self.journals.get_mut(space) {
-            journals.on_ack_written();
+            journals.on_ack_written(ranges);
         }
         if space == PacketNumberSpaceKind::ApplicationData {
             self.key_phase.ack_frame_sent(largest);
@@ -385,7 +390,7 @@ mod tests {
                 key_phase: &mut self.numbers,
                 written: &mut written,
             };
-            state.ack_written(space, pn(largest));
+            state.ack_written(space, pn(largest), 1);
         }
     }
 
@@ -396,6 +401,22 @@ mod tests {
         assert_eq!(components.numbers.trigger(1), Some((pn(9), false)));
         components.ack_written(PacketNumberSpaceKind::ApplicationData, 9);
         assert_eq!(components.numbers.trigger(1), Some((pn(9), true)));
+    }
+
+    #[test]
+    fn the_ranges_an_ack_frame_left_out_stay_to_report() {
+        let space = PacketNumberSpaceKind::ApplicationData;
+        let mut components = Components::new();
+        let journals = &mut components.journals.application_data;
+        for number in [1, 3] {
+            let admission = journals.admit(pn(number)).unwrap();
+            journals.record(admission, Duration::ZERO, None);
+        }
+        // the frame has [3] only
+        components.ack_written(space, 3);
+        let journals = &mut components.journals.application_data;
+        journals.acknowledged_up_to(pn(3));
+        assert_eq!(journals.ranges(), [pn(3)..=pn(3), pn(1)..=pn(1)]);
     }
 
     #[test]

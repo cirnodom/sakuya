@@ -74,8 +74,9 @@ impl<T: Choices> AckFrameState<InstantOf<T>> for PathAckState<'_, T> {
         &mut self,
         space: sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
         largest: PacketNumber,
+        ranges: usize,
     ) -> AckDue<InstantOf<T>> {
-        self.0.ack_written(space, largest)
+        self.0.ack_written(space, largest, ranges)
     }
 
     fn ack_delivered(

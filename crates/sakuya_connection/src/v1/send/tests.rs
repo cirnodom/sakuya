@@ -23,7 +23,15 @@ impl AckFrameState<Instant> for Received {
         (space == PacketNumberSpaceKind::ApplicationData).then_some(&self.0)
     }
 
-    fn ack_written(&mut self, _: PacketNumberSpaceKind, _: PacketNumber) -> AckDue<Instant> {
+    fn ack_written(
+        &mut self,
+        _: PacketNumberSpaceKind,
+        largest: PacketNumber,
+        ranges: usize,
+    ) -> AckDue<Instant> {
+        self.0.on_ack_written(ranges);
+        // the peer acknowledges it at once
+        self.0.acknowledged_up_to(largest);
         AckDue::NotDue
     }
 
@@ -53,6 +61,8 @@ fn ack_frame_written(received: Received, max_len: usize) -> (AckFrame, usize) {
 /// A 1-RTT packet that starts with an ACK frame.
 struct AckPacket {
     frame: AckFrame,
+    /// How many ranges are still to report once it is acknowledged.
+    unreported: usize,
     /// The room the packet had for it.
     room: usize,
     /// The length of the packet's payload.
@@ -124,6 +134,7 @@ fn ack_packet_written(received: Received, max_len: usize, local_id_length: usize
     };
     AckPacket {
         frame,
+        unreported: source.state.0.ranges().len(),
         room,
         payload_len: payload.len(),
         datagram_len,
@@ -164,6 +175,25 @@ fn an_ack_frame_without_room_for_every_range_leaves_out_the_smallest() {
     assert!(longer.encoded_len() > room);
     // 2 ms after the largest arrived, at the exponent 3
     assert_eq!(frame.ack_delay().get(), VarInt::from_u32(2000 >> 3));
+}
+
+#[test]
+fn the_ranges_an_ack_frame_left_out_are_reported_after_it_is_acknowledged() {
+    let numbers = || (1..=100).map(|n| 2 * n);
+    let trimmed = ack_packet_written(received(numbers()), 26 + 50, 8);
+    assert!(ranges_of(&trimmed.frame).len() < 100);
+    assert_eq!(trimmed.unreported, 100);
+    // the shortest frame, which has no ACK Delay
+    let shortest = ack_packet_written(received([196, 198]), 26 + 6, 8);
+    assert_eq!(ranges_of(&shortest.frame), [(198, 198)]);
+    assert_eq!(shortest.unreported, 2);
+    let whole = ack_packet_written(received(numbers()), 1200, 8);
+    assert_eq!(ranges_of(&whole.frame).len(), 100);
+    assert_eq!(whole.unreported, 0);
+    // a frame with longer encodings
+    let lengthened = ack_packet_written(received([196, 198]), 1200, 20);
+    assert!(!lengthened.in_flight);
+    assert_eq!(lengthened.unreported, 0);
 }
 
 #[test]
@@ -407,7 +437,7 @@ fn supply_ack_with_writes_frame_and_updates_state() {
 
     struct TrackedAckState {
         journals: ReceiveJournals<Instant>,
-        written: Option<PacketNumber>,
+        written: Option<(PacketNumber, usize)>,
     }
 
     impl AckFrameState<Instant> for TrackedAckState {
@@ -419,8 +449,9 @@ fn supply_ack_with_writes_frame_and_updates_state() {
             &mut self,
             _: PacketNumberSpaceKind,
             largest: PacketNumber,
+            ranges: usize,
         ) -> AckDue<Instant> {
-            self.written = Some(largest);
+            self.written = Some((largest, ranges));
             AckDue::NotDue
         }
 
@@ -460,7 +491,7 @@ fn supply_ack_with_writes_frame_and_updates_state() {
             |largest, before| AckSummary { largest, before },
         );
     }
-    assert_eq!(state.written, Some(pn(9)));
+    assert_eq!(state.written, Some((pn(9), 1)));
     let summaries: Vec<_> = send_journals
         .take_link_path(&())
         .flat_map(|record| record.summaries)

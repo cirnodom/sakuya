@@ -35,6 +35,11 @@ impl MaxAckRanges {
     pub const DEFAULT: Self = Self(NonZeroUsize::new(32).expect("32 is not zero"));
 
     /// At most `ranges` ranges.
+    ///
+    /// Keep them few enough that an ACK frame in a datagram of 1200 bytes
+    /// has room for all, at up to 16 bytes each: the ranges that ACK frames
+    /// leave out are kept until one has them, or until this limit drops
+    /// them.
     pub const fn new(ranges: NonZeroUsize) -> Self {
         Self(ranges)
     }
@@ -210,15 +215,18 @@ impl<I: Copy> ReceiveJournals<I> {
         self.ecn.as_ref()
     }
 
-    /// An ACK frame with the current ranges was written into a packet.
-    pub fn on_ack_written(&mut self) {
-        self.unreported_from = None;
+    /// An ACK frame with the first `ranges` of the current
+    /// [`ranges`](Self::ranges) was written into a packet. The others count
+    /// as not reported until an ACK frame has them.
+    pub fn on_ack_written(&mut self, ranges: usize) {
+        let left_out = self.ranges.get(ranges..).unwrap_or_default();
+        self.unreported_from = left_out.last().map(|oldest| *oldest.start());
     }
 
     /// The peer acknowledged a packet of this side that carried an ACK
     /// frame whose Largest Acknowledged was `number` (RFC 9000 §13.2.4):
-    /// the floor rises to it, but not to a packet number processed after
-    /// the last ACK frame was written, which no ACK frame reported yet.
+    /// the floor rises to it, but not to a packet number that the last ACK
+    /// frame written left out, or that was processed after it was written.
     pub fn acknowledged_up_to(&mut self, number: PacketNumber) {
         let through = match self.unreported_from {
             Some(from) => match from.checked_sub(1) {

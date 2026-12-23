@@ -100,10 +100,11 @@ impl AckFrameState<Duration> for Received {
         &mut self,
         space: PacketNumberSpaceKind,
         largest: PacketNumber,
+        ranges: usize,
     ) -> AckDue<Duration> {
         assert_eq!(space, ApplicationData);
         assert_eq!(largest, self.journals.largest().unwrap().0);
-        self.journals.on_ack_written();
+        self.journals.on_ack_written(ranges);
         core::mem::replace(&mut self.due, AckDue::NotDue)
     }
 

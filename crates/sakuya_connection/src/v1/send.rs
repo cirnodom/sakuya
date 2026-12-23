@@ -9,7 +9,7 @@
 //! write them.
 
 use crate::v1::state_choices::StateChoices;
-use core::{fmt, marker::PhantomData, time::Duration};
+use core::{cell::Cell, fmt, marker::PhantomData, time::Duration};
 use sakuya_wire_v1::frame::write::{AckOnlyClass, DelimitedFrame, FlightClass, InFlightClass};
 
 use kasen_handshake::engine::CryptoLevel;
@@ -676,9 +676,15 @@ pub trait AckFrameState<I> {
     fn journals(&self, space: PacketNumberSpaceKind) -> Option<&ReceiveJournals<I>>;
 
     /// An ACK frame whose Largest Acknowledged is `largest` was written in
-    /// `space`: the journals and the obligation learn it. Returns what the
-    /// obligation owed before.
-    fn ack_written(&mut self, space: PacketNumberSpaceKind, largest: PacketNumber) -> AckDue<I>;
+    /// `space`, with the first `ranges` of the
+    /// [ranges](ReceiveJournals::ranges) of its journals: the journals and
+    /// the obligation learn it. Returns what the obligation owed before.
+    fn ack_written(
+        &mut self,
+        space: PacketNumberSpaceKind,
+        largest: PacketNumber,
+        ranges: usize,
+    ) -> AckDue<I>;
 
     /// An ACK frame of `space` whose Largest Acknowledged is `largest` was
     /// delivered: the journals stop reporting what lies below it (RFC 9000
@@ -814,9 +820,16 @@ where
         return Supplied::Open(packet);
     };
     let room = packet.remaining();
+    // how many ranges the frame built last has
+    let built_ranges = Cell::new(0);
+    let mut build = |ack: AckFrame| {
+        built_ranges.set(1 + ack.ranges().len());
+        build(ack)
+    };
     let Some(mut built) = build_ack_for_room(journals, now, room, &mut build) else {
         return Supplied::Open(packet);
     };
+    let mut ranges = built_ranges.get();
     let extra = packet
         .padding_shortfall()
         .saturating_sub(built.frame.encoded_len());
@@ -826,9 +839,10 @@ where
         })
     {
         built = longer;
+        ranges = built_ranges.get();
     }
     let BuiltAck { largest, frame } = built;
-    let before = state.ack_written(space, largest);
+    let before = state.ack_written(space, largest, ranges);
     let written = packet.write_frame(
         frame,
         <SummaryOf<W>>::inject_summary(summarize(largest, before)),

@@ -53,7 +53,7 @@ fn a_packet_below_the_floor_is_a_duplicate() {
     for n in [1, 2, 3] {
         receive(&mut journals, n);
     }
-    journals.on_ack_written();
+    journals.on_ack_written(journals.ranges().len());
     journals.acknowledged_up_to(pn(3));
     assert_eq!(journals.admit(pn(0)), None);
     assert_eq!(journals.admit(pn(3)), None);
@@ -177,7 +177,7 @@ fn an_acknowledged_ack_raises_the_floor_when_everything_was_reported() {
     for n in [1, 2, 3, 5] {
         receive(&mut journals, n);
     }
-    journals.on_ack_written();
+    journals.on_ack_written(journals.ranges().len());
     journals.acknowledged_up_to(pn(5));
     assert_eq!(ranges(&journals), []);
     assert_eq!(journals.admit(pn(5)), None);
@@ -190,7 +190,7 @@ fn the_floor_does_not_pass_a_packet_the_written_ack_did_not_report() {
     for n in [1, 2, 3, 5] {
         receive(&mut journals, n);
     }
-    journals.on_ack_written();
+    journals.on_ack_written(journals.ranges().len());
     // 4 arrives after the ACK frame with ranges [1-3, 5] was written
     receive(&mut journals, 4);
     journals.acknowledged_up_to(pn(5));
@@ -202,12 +202,29 @@ fn the_floor_does_not_pass_a_packet_the_written_ack_did_not_report() {
 }
 
 #[test]
+fn the_floor_does_not_pass_a_range_the_written_ack_left_out() {
+    let mut journals = Journals::new();
+    for n in [1, 2, 3, 5, 6, 7, 9] {
+        receive(&mut journals, n);
+    }
+    // room for [9] and [5-7] only
+    journals.on_ack_written(2);
+    journals.acknowledged_up_to(pn(9));
+    assert_eq!(ranges(&journals), [(9, 9), (5, 7), (1, 3)]);
+    assert_eq!(journals.admit(pn(0)), None);
+    // the next ACK frame has room for all
+    journals.on_ack_written(3);
+    journals.acknowledged_up_to(pn(9));
+    assert_eq!(ranges(&journals), []);
+}
+
+#[test]
 fn an_acknowledgment_below_the_unreported_packets_is_applied_as_given() {
     let mut journals = Journals::new();
     for n in [1, 2, 3, 5] {
         receive(&mut journals, n);
     }
-    journals.on_ack_written();
+    journals.on_ack_written(journals.ranges().len());
     receive(&mut journals, 4);
     // 4 joined [1-3] and [5] into [1-5]; the floor rises through 2 only
     journals.acknowledged_up_to(pn(2));
@@ -228,9 +245,9 @@ fn nothing_below_an_unreported_packet_zero_leaves_the_floor_alone() {
 fn unreported_packets_are_reported_again_after_the_next_ack_is_written() {
     let mut journals = Journals::new();
     receive(&mut journals, 1);
-    journals.on_ack_written();
+    journals.on_ack_written(journals.ranges().len());
     receive(&mut journals, 2);
-    journals.on_ack_written();
+    journals.on_ack_written(journals.ranges().len());
     journals.acknowledged_up_to(pn(2));
     assert_eq!(ranges(&journals), []);
 }
@@ -241,7 +258,7 @@ fn a_lower_floor_request_does_not_lower_the_floor() {
     for n in [1, 2, 3] {
         receive(&mut journals, n);
     }
-    journals.on_ack_written();
+    journals.on_ack_written(journals.ranges().len());
     journals.acknowledged_up_to(pn(3));
     journals.acknowledged_up_to(pn(1));
     assert_eq!(journals.admit(pn(2)), None);
@@ -253,7 +270,7 @@ fn the_floor_cuts_a_range_that_straddles_it() {
     for n in [1, 2, 3, 4, 5] {
         receive(&mut journals, n);
     }
-    journals.on_ack_written();
+    journals.on_ack_written(journals.ranges().len());
     journals.acknowledged_up_to(pn(2));
     assert_eq!(ranges(&journals), [(3, 5)]);
 }
@@ -265,7 +282,7 @@ fn a_packet_recorded_below_a_floor_raised_meanwhile_is_not_inserted() {
         receive(&mut journals, n);
     }
     let admission = journals.admit(pn(0)).unwrap();
-    journals.on_ack_written();
+    journals.on_ack_written(journals.ranges().len());
     journals.acknowledged_up_to(pn(3));
     journals.record(admission, ms(9), None);
     assert_eq!(ranges(&journals), []);
@@ -305,7 +322,7 @@ fn the_run_below_counts_packets_below_the_floor_as_received() {
     for n in [1, 2, 3] {
         receive(&mut journals, n);
     }
-    journals.on_ack_written();
+    journals.on_ack_written(journals.ranges().len());
     journals.acknowledged_up_to(pn(3));
     assert_eq!(journals.received_run_below(pn(2)), Some(pn(0)));
     assert_eq!(journals.received_run_below(pn(4)), Some(pn(0)));
@@ -317,7 +334,7 @@ fn a_run_that_reaches_the_floor_starts_at_zero() {
     for n in [1, 2, 3, 5, 6] {
         receive(&mut journals, n);
     }
-    journals.on_ack_written();
+    journals.on_ack_written(journals.ranges().len());
     journals.acknowledged_up_to(pn(3));
     assert_eq!(ranges(&journals), [(5, 6)]);
     assert_eq!(journals.received_run_below(pn(7)), Some(pn(5)));
