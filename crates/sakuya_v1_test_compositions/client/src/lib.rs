@@ -32,7 +32,10 @@ mod active {
         connection_driver::{ConnectionComposition, ConnectionDriver},
         kind,
         start::{ConnectionArgsOf, PartStarts},
-        v1::{ClientSide, common_choices::V1Choices, driver_declarations::*},
+        v1::{
+            ClientSide, common_choices::V1Choices, driver_declarations::*,
+            packet_service::PacketOperations as PacketOperationsTrait,
+        },
     };
     pub use sakuya_v1_test_compositions::{ClientFamily, Protocol};
 
@@ -145,8 +148,6 @@ mod active {
                     kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>,
                 >>,
             ]];
-            [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
-                needs [Cap<ReceiveCapability<Choices, Fixture>>];
             [UpdateHandshakeOutput] on [kind::Connection<Choices, Protocol>] needs [
                 SequentialNeeds<List![
                     Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>>,
@@ -223,6 +224,17 @@ mod active {
             ]];
         }
         @host [host]
+    }
+
+    sakuya_v1_test_compositions::call_loan! {
+        /// Borrows what receiving on a logical path borrows.
+        pub struct ReceiveBatch;
+        impl [Choices: ClientFamily, Fixture: ClientFixture<Client = Choices>]
+            for ClientComposition<Choices, Fixture>, kind::LogicalPath<Choices, Protocol>,
+            ReceiveLogicalPathWithNeeds<
+                Choices, Protocol, BasePartIndex, BasePartIndex,
+                <PacketOperations<Choices, Fixture> as PacketOperationsTrait>::Receive,
+            >;
     }
 
     impl<Choices: ClientFamily, Fixture: ClientFixture<Client = Choices>> ConnectionComposition

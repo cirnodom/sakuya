@@ -38,6 +38,52 @@ use sakuya_connection::{
         streams::{StreamSet, StreamSetFamily, native_set::StreamSetPositions, send::StreamIntent},
     },
 };
+
+/// Names a scoped loan of what a call of the composition borrows.
+///
+/// The loan goes through the binding that the composition has for the call. A
+/// `scoped` plan with the same needs would generate that binding again, and for
+/// the two packet calls it is the largest part of the composition to compile.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! call_loan {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident;
+        impl [$($gen:tt)*] for $composition:ty, $kind:ty, $call:ty;
+    ) => {
+        $(#[$meta])*
+        $vis struct $name;
+
+        impl<$($gen)*> ::nitori_driver::driver::ScopedOperation<$composition, $kind> for $name {
+            type View<'a> = ::nitori_driver::need::View<
+                'a,
+                <$call as ::nitori_driver::call::CallKind<$composition, $kind>>::Needs,
+                <$call as ::nitori_driver::call::BindLoan<
+                    $composition,
+                    $kind,
+                    <$call as ::nitori_driver::call::CallKind<$composition, $kind>>::Needs,
+                >>::Position,
+            >;
+
+            fn lend<R>(
+                root: ::nitori_driver::call::RootMut<'_, $composition>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$composition>,
+                    $kind,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$composition>,
+                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
+            ) -> Option<R> {
+                <$call as ::nitori_driver::call::BindLoan<
+                    $composition,
+                    $kind,
+                    <$call as ::nitori_driver::call::CallKind<$composition, $kind>>::Needs,
+                >>::bind(root, at, context, f)
+            }
+        }
+    };
+}
 use sakuya_link::Link;
 use sakuya_recovery_v1::factory::{LendCongestion, RecoveryFactory};
 

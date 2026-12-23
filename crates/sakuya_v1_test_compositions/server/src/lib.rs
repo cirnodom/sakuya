@@ -33,7 +33,8 @@ mod active {
         v1::{
             ServerSide, common_choices::V1Choices, component_events::CryptoOutputChanged,
             driver_declarations::*, keys::OneRttKeys, new_token::NewTokenSource,
-            send_planning::SendKeysChanged,
+            packet_service::PacketOperations as PacketOperationsTrait,
+            send_planning::SendKeysChanged, sending::send_path::SendLinkPathWithNeeds,
         },
     };
     pub use sakuya_v1_test_compositions::{Protocol, ServerFamily};
@@ -106,10 +107,6 @@ mod active {
                 ]>
             ];
 
-            [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
-                needs [Cap<ReceiveCapability<Choices>>];
-            [RunLinkPathSend] on [kind::LinkPath<Choices, Protocol>]
-                needs [Cap<SendPathCapability<Choices>>];
             [SealTestInitial] on [kind::LogicalPath<Choices, Protocol>] needs [List![
                 Mut<PathSendJournalsOf<Choices, Protocol>>,
                 Ref<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
@@ -154,6 +151,28 @@ mod active {
             begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseFromAnyNode<Choices, Protocol>>];
         }
         @host [host]
+    }
+
+    sakuya_v1_test_compositions::call_loan! {
+        /// Borrows what receiving on a logical path borrows.
+        pub struct ReceiveBatch;
+        impl [Choices: ServerFamily]
+            for Composition<Choices>, kind::LogicalPath<Choices, Protocol>,
+            ReceiveLogicalPathWithNeeds<
+                Choices, Protocol, BasePartIndex, BasePartIndex,
+                <PacketOperations<Choices> as PacketOperationsTrait>::Receive,
+            >;
+    }
+
+    sakuya_v1_test_compositions::call_loan! {
+        /// Borrows what sending on a link path borrows.
+        pub struct RunLinkPathSend;
+        impl [Choices: ServerFamily]
+            for Composition<Choices>, kind::LinkPath<Choices, Protocol>,
+            SendLinkPathWithNeeds<
+                Choices, Protocol, SentStateOf<Choices, Protocol>, BasePartIndex,
+                SendPathCapability<Choices>,
+            >;
     }
 
     impl<Choices: ServerFamily> ConnectionComposition for Composition<Choices> {
