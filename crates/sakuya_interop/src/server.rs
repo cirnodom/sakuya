@@ -46,6 +46,7 @@ use sakuya_wire_v1::{
 
 use crate::environment::RESET_AT_CODE;
 use crate::{
+    HANDSHAKE,
     composition::{
         Extensions, OptionalKeyLog, Server, ServerStarts, Udp, bind, cipher_suites,
         endpoint_config, server_config,
@@ -273,17 +274,22 @@ async fn serve(
         let handshake = async move {
             let mut tls =
                 sakuya_connection_handshake::quic::ServerHandshake::new(started.handshake);
-            tls.run_shared(&tls_handle).await
+            // giving up drops the handshake, which closes the connection
+            match tokio::time::timeout(HANDSHAKE, tls.run_shared(&tls_handle)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => eprintln!(
+                    "sakuya server: handshake on connection {number} failed: {}",
+                    crate::report(&error)
+                ),
+                Err(_) => eprintln!(
+                    "sakuya server: connection {number} does not complete its handshake \
+                     within {HANDSHAKE:?}"
+                ),
+            }
         };
         crate::assert_send(&handshake);
         let transport = async move {
-            let (reason, result) = join(connection, handshake).await;
-            if let Err(error) = result {
-                eprintln!(
-                    "sakuya server: handshake on connection {number} failed: {}",
-                    crate::report(&error)
-                );
-            }
+            let (reason, ()) = join(connection, handshake).await;
             eprintln!("sakuya server: connection {number} ended: {reason:?}");
             match tokio::time::timeout(REASON_WAIT, watched.closed()).await {
                 Ok(reason) => eprintln!("sakuya server: connection {number} closed: {reason:?}"),

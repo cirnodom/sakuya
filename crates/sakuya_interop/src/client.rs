@@ -39,6 +39,7 @@ use sakuya_stream_v1::connection::LayerEnd;
 use sakuya_stream_v1::receive::read::ReadError;
 
 use crate::{
+    HANDSHAKE,
     composition::{
         Client, ClientStarts, Extensions, HqClose, OptionalKeyLog, Udp, bind, cipher_suites,
         client_config, endpoint_config,
@@ -60,10 +61,6 @@ const STEP: Duration = Duration::from_secs(10);
 /// Twice the longest of these leaves room for a larger variation, and is
 /// still well within the 60 seconds the runner gives a test case.
 const CLOSING: Duration = Duration::from_secs(30);
-/// How long a connection may take for its handshake: longer than the idle
-/// timeout the client declares, so that while packets keep arriving under
-/// heavy loss the connection's own idle timeout decides, not this bound.
-const HANDSHAKE: Duration = Duration::from_secs(60);
 /// How long all of a connection's requests may take.
 const TRANSFER: Duration = Duration::from_secs(120);
 mod datagrams;

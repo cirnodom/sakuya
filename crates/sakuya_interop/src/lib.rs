@@ -45,12 +45,24 @@ pub mod server;
 mod verify;
 
 #[cfg(not(test))]
-use core::future::Future;
+use core::{future::Future, time::Duration};
 #[cfg(not(test))]
 use std::process::ExitCode;
 
 /// The synchronization family shared by the endpoint and TLS stores.
 pub(crate) type TlsSynchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
+
+/// How long a connection may take for its handshake. The idle timeout does not
+/// bound it: every packet of the peer that is processed starts that timeout
+/// again, so a peer that never completes the handshake could keep the
+/// connection for good. sakuya leaves the bound to the program that runs the
+/// handshake.
+///
+/// Longer than the idle timeout the programs declare, so that under heavy loss
+/// and at long round-trip times the idle timeout is what ends a connection
+/// that receives nothing.
+#[cfg(not(test))]
+pub(crate) const HANDSHAKE: Duration = Duration::from_secs(60);
 
 /// `error` with the chain of its sources, for standard error.
 #[cfg(not(test))]
