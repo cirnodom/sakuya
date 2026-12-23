@@ -1,0 +1,325 @@
+//! The sending part of a stream in the application's hands
+//! ([`LentStreamSend`]), and what the set does for it.
+
+use core::{
+    fmt,
+    future::{Future, poll_fn},
+    marker::PhantomData,
+    task::{Context, Poll, Waker},
+};
+
+use bytes::Buf;
+use sakuya_stream_sets::resets::StreamResets;
+use sakuya_stream_v1::{
+    connection::LayerEndedError,
+    send::{
+        finish::{CloseError, ResetError},
+        write::{FlushError, WriteError, WriteReport},
+    },
+    send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
+    waker_registration::WakerRegistration,
+};
+use sakuya_var_int::VarInt;
+use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
+
+use super::super::{
+    IntentPublisher, OwnedStreamSet, SharedEvents, StrategyPublisherForTicket, StreamIntent,
+    WriteLimitReasonOf, placed,
+};
+use crate::v1::application_handles::{
+    layer_call::LayerLender,
+    stream::{AllAcknowledgedError, ResetStream, StreamIdAccess, StreamWrite},
+};
+
+/// What the holder of a sending part has the set do, besides writing.
+impl<Lc, K, Rs: StreamResets, P, E> OwnedStreamSet<Lc, K, Rs, P, E>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    /// The end moves to the transport when the close ends a stream that
+    /// was open; closing again moves nothing.
+    pub(in crate::v1::streams::owned) fn close_through<H>(
+        &mut self,
+        publish: &mut H,
+        id: StreamId,
+    ) -> Result<(), CloseError<Lc>>
+    where
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    {
+        self.change_held_sending(id, publish, |end, events, wakes| {
+            end.close_from(events, wakes)
+        })?
+    }
+
+    pub(in crate::v1::streams::owned) fn reset_through<H>(
+        &mut self,
+        publish: &mut H,
+        id: StreamId,
+        code: ApplicationErrorCode,
+    ) -> Result<(), ResetError<Lc>>
+    where
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    {
+        self.change_held_sending(id, publish, |end, _, wakes| {
+            end.end_locally(wakes, |sender| Rs::reset(sender, code))
+        })?
+    }
+
+    pub(in crate::v1::streams::owned) fn reset_with_through<H>(
+        &mut self,
+        publish: &mut H,
+        id: StreamId,
+        request: Rs::ResetRequest,
+    ) -> Result<(), Rs::ResetRequestError<Lc>>
+    where
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    {
+        let support = self.set.peer_reset_support;
+        self.change_held_sending(id, publish, |end, _, wakes| {
+            end.end_locally(wakes, |sender| Rs::reset_with(sender, support, request))
+        })?
+    }
+
+    /// Writes go into the send buffer at once: nothing is held back, and it
+    /// is done at once.
+    pub(in crate::v1::streams::owned) fn flush_held(
+        &mut self,
+        id: StreamId,
+    ) -> Result<(), FlushError<Lc>> {
+        self.held_sending(id)?.sender.flush()
+    }
+
+    pub(in crate::v1::streams::owned) fn poll_held_all_acknowledged(
+        &mut self,
+        id: StreamId,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+    ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
+        match self.held_sending(id) {
+            Ok(end) => end.poll_all_acknowledged(registration, waker),
+            Err(ended) => Poll::Ready(Err(ended.into())),
+        }
+    }
+
+    pub(in crate::v1::streams::owned) fn poll_held_reliable_acknowledged(
+        &mut self,
+        id: StreamId,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        match self.held_sending(id) {
+            Ok(end) => end.poll_reliable_acknowledged(registration, waker),
+            Err(ended) => Poll::Ready(Err(ended)),
+        }
+    }
+}
+
+/// The share of a stream's sending part in an [`OwnedStreamSet`]
+/// (`LentStreamSend`), which a stream writer holds: it keeps the entry `A` to
+/// its layer, and each operation borrows the layer once.
+///
+/// `Ij` is where the stream intents are in the composition's sum of intents.
+/// Dropping it gives the stream up, which borrows the layer too: it is not
+/// dropped while the connection is borrowed (see
+/// [`layer_call`](crate::v1::application_handles::layer_call)).
+#[must_use = "dropping a stream's sending part gives the stream up"]
+pub struct LentStreamSend<A, Ij> {
+    lender: A,
+    stream_id: StreamId,
+    give_back: fn(&A, StreamId),
+    places: PhantomData<fn() -> Ij>,
+}
+
+impl<A, Ij> LentStreamSend<A, Ij> {
+    /// The share of the sending part of `stream_id`, which the set holds for
+    /// it from now on.
+    pub(super) fn new<Lc, K, Rs, P, E>(lender: A, stream_id: StreamId) -> Self
+    where
+        A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+        A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+        Rs: StreamResets,
+        P: Clone + PartialEq + Default + SendUrgency,
+        E: SharedEvents,
+    {
+        Self {
+            lender,
+            stream_id,
+            // once the layer ended there is nothing to give back to
+            give_back: |lender, id| {
+                let _ = lender.with(|set, publish| {
+                    set.reclaim_writer_through(&mut placed::<_, P, Ij>(publish), id);
+                });
+            },
+            places: PhantomData,
+        }
+    }
+}
+
+/// Nothing of it is pinned.
+impl<A, Ij> Unpin for LentStreamSend<A, Ij> {}
+
+/// The set hears that the application no longer holds the sending part.
+impl<A, Ij> Drop for LentStreamSend<A, Ij> {
+    fn drop(&mut self) {
+        (self.give_back)(&self.lender, self.stream_id);
+    }
+}
+
+impl<A, Ij> StreamIdAccess for LentStreamSend<A, Ij> {
+    fn stream_id(&self) -> StreamId {
+        self.stream_id
+    }
+}
+
+impl<A, Ij> fmt::Debug for LentStreamSend<A, Ij> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LentStreamSend")
+            .field("stream_id", &self.stream_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a part that adds a way to reset streams gives the writer its
+/// capability through.
+impl<A, Lc, K, Rs, P, E, Ij> LentStreamSend<A, Ij>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    /// Resets the stream as `request` asks, a request of the reset kind
+    /// ([`StreamResets::ResetRequest`]), with what the peer's parameters
+    /// allow: those of this handshake once they are known.
+    ///
+    /// # Errors
+    ///
+    /// As [`StreamResets::reset_with`], and how the layer ended; nothing
+    /// changes then.
+    pub fn reset_with(
+        &mut self,
+        request: Rs::ResetRequest,
+    ) -> Result<(), Rs::ResetRequestError<Lc>> {
+        let id = self.stream_id;
+        self.lender
+            .with(|set, publish| {
+                set.reset_with_through(&mut placed::<_, P, Ij>(publish), id, request)
+            })
+            .unwrap_or_else(|ended| Err(ended.into()))
+    }
+
+    /// One poll of a wait for the reliable part of the stream, and the frame
+    /// that ends it, to be acknowledged: the reliable size then. While they
+    /// are not, the waker of `cx` is registered in `registration`; dropping
+    /// that withdraws the wait.
+    ///
+    /// # Errors
+    ///
+    /// How the layer ended, if it did before.
+    pub fn poll_reliable_acknowledged(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        // dropped while nothing is borrowed
+        let earlier = registration.take();
+        let id = self.stream_id;
+        let polled = self
+            .lender
+            .with(|set, _| set.poll_held_reliable_acknowledged(id, registration, cx.waker()))
+            .unwrap_or_else(|ended| Poll::Ready(Err(ended)));
+        drop(earlier);
+        polled
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij> StreamWrite for LentStreamSend<A, Ij>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    type Parameters = P;
+    type Destination = AnyActiveLinkPath;
+    type CloseCause = Lc;
+    type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
+    type Flush<'a>
+        = impl Future<Output = Result<(), FlushError<Lc>>> + 'a
+    where
+        Self: 'a;
+    type AllAcknowledged<'a>
+        = impl Future<Output = Result<(), AllAcknowledgedError<Lc>>> + 'a
+    where
+        Self: 'a;
+
+    fn poll_write_with<B: Buf + ?Sized>(
+        &mut self,
+        cx: &mut Context<'_>,
+        input: &mut B,
+        parameters: &P,
+        destination: &AnyActiveLinkPath,
+    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+        let id = self.stream_id;
+        self.lender
+            .with(|set, publish| {
+                let publish = &mut placed::<_, P, Ij>(publish);
+                set.poll_write_through(publish, id, cx, input, parameters, destination)
+            })
+            .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+    }
+
+    fn close(&mut self) -> Result<(), CloseError<Lc>> {
+        let id = self.stream_id;
+        self.lender
+            .with(|set, publish| set.close_through(&mut placed::<_, P, Ij>(publish), id))
+            .unwrap_or_else(|ended| Err(ended.into()))
+    }
+
+    fn flush(&mut self) -> Self::Flush<'_> {
+        poll_fn(move |_| {
+            let id = self.stream_id;
+            Poll::Ready(
+                self.lender
+                    .with(|set, _| set.flush_held(id))
+                    .unwrap_or_else(|ended| Err(ended.into())),
+            )
+        })
+    }
+
+    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
+        let mut registration = None;
+        poll_fn(move |cx| {
+            // dropped while nothing is borrowed
+            let earlier = registration.take();
+            let id = self.stream_id;
+            let polled = self
+                .lender
+                .with(|set, _| set.poll_held_all_acknowledged(id, &mut registration, cx.waker()))
+                .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())));
+            drop(earlier);
+            polled
+        })
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij> ResetStream for LentStreamSend<A, Ij>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    type CloseCause = Lc;
+
+    fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Lc>> {
+        let id = self.stream_id;
+        self.lender
+            .with(|set, publish| set.reset_through(&mut placed::<_, P, Ij>(publish), id, code))
+            .unwrap_or_else(|ended| Err(ended.into()))
+    }
+}

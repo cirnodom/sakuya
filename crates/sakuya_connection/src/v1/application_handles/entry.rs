@@ -19,6 +19,8 @@
 //! part keeps of the layers is kept by layer ([`LayerRemains`]), and read in
 //! the same place whether or not the tree still runs. `()` keeps nothing.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use nitori_driver::{
     call::RootOf,
     driver::{AuthorizedNeed, ExternalAuthority, Lend, Lent, PublicNeed},
@@ -591,56 +593,113 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     {
         let _ = kept_proof;
         N::authorize(proof);
-        let id = self.id;
         borrow(&self.connection, |driver| {
-            type TOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-            type POf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
-            let root = KeyAddress::here();
-            let current = driver.lend_authorized::<_, HandleStateNeeds<TOf<S>, POf<S>>, _>(
-                &root,
-                list![SAKUYA_AUTH],
-                |list_pat![state]| {
-                    if state.is_current(id) {
-                        None
-                    } else {
-                        Some(
-                            state
-                                .kept(|kept| kept.layer_end(id))
-                                .unwrap_or_else(unknown_end),
-                        )
-                    }
-                },
-            );
-            let mut op = Some(op);
-            let end = match current {
-                Ok(Some(None)) => {
-                    let layer = kind::Established::<TOf<S>, POf<S>>::at();
-                    let lent = driver.lend::<_, N, _>(&layer, |needs| {
-                        op.take().map(|op| op(LayerLoan::Live(needs)))
-                    });
-                    if let Ok(Some(Some(done))) = lent {
-                        return done;
-                    }
-                    // the connection's layer is missing from its tree
-                    Some(unknown_end())
+            Self::lend_layer_of::<N, K, R>(driver, self.id, op)
+        })
+    }
+
+    /// As [`lend_layer_with`](Self::lend_layer_with), for an `op` that leaves
+    /// something outside whose drop borrows the connection again: a panic of
+    /// the operation, or of what the driver runs before it is let go, is
+    /// returned once nothing is borrowed, for the caller to drop what `op`
+    /// left and resume it.
+    ///
+    /// The panic went through the driver by then, which it stops as any other
+    /// does; what the driver gave up meanwhile stays with it until it is
+    /// borrowed next. The host's wrapper sees no panic: one that is not lent
+    /// again after a panic would panic again in that drop.
+    pub(super) fn try_lend_layer_with<N, K, R>(
+        &self,
+        proof: N::Proof,
+        kept_proof: K::Authority,
+        op: impl for<'a> FnOnce(LayerLoan<'a, S::Composition, N, &'a mut K::Layer>) -> R,
+    ) -> std::thread::Result<R>
+    where
+        N: AuthorizedNeed,
+        <S::Composition as ConnectionComposition>::Driver: Lend<
+                kind::Established<
+                    <S::Composition as ConnectionComposition>::Choices,
+                    <S::Composition as ConnectionComposition>::Protocol,
+                >,
+                N,
+            >,
+        K: LayerRemains<S::Composition>,
+    {
+        let _ = kept_proof;
+        N::authorize(proof);
+        let (out, discarded) = self.connection.with(|driver| {
+            catch_unwind(AssertUnwindSafe(|| {
+                driver.deferring(|driver| Self::lend_layer_of::<N, K, R>(driver, self.id, op))
+            }))
+        })?;
+        drop(discarded);
+        Ok(out)
+    }
+
+    /// Lend the layer `id` of `driver`, which is borrowed, for `op`.
+    fn lend_layer_of<N, K, R>(
+        driver: &mut ConnectionDriver<S::Composition>,
+        id: LayerId,
+        op: impl for<'a> FnOnce(LayerLoan<'a, S::Composition, N, &'a mut K::Layer>) -> R,
+    ) -> R
+    where
+        N: AuthorizedNeed,
+        <S::Composition as ConnectionComposition>::Driver: Lend<
+                kind::Established<
+                    <S::Composition as ConnectionComposition>::Choices,
+                    <S::Composition as ConnectionComposition>::Protocol,
+                >,
+                N,
+            >,
+        K: LayerRemains<S::Composition>,
+    {
+        type TOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
+        type POf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+        let root = KeyAddress::here();
+        let current = driver.lend_authorized::<_, HandleStateNeeds<TOf<S>, POf<S>>, _>(
+            &root,
+            list![SAKUYA_AUTH],
+            |list_pat![state]| {
+                if state.is_current(id) {
+                    None
+                } else {
+                    Some(
+                        state
+                            .kept(|kept| kept.layer_end(id))
+                            .unwrap_or_else(unknown_end),
+                    )
                 }
-                Ok(Some(Some(end))) => Some(end),
-                Ok(None) | Err(_) => None,
-            };
-            // invariant: the loan above took `op` only when it ran, and then
-            // gave its result
-            let op = op.take().expect("the layer was not lent");
-            let end = end.unwrap_or_else(|| {
-                lend_connection_record(driver, |kept| {
-                    ConnectionHandleRemains::layer_end_once_ended(kept.as_deref(), id)
-                })
-            });
-            K::lend_kept(sealed::Records(driver), |kept| {
-                op(LayerLoan::Ended(LayerEnded {
-                    end,
-                    left: kept.layer_mut(id),
-                }))
+            },
+        );
+        let mut op = Some(op);
+        let end = match current {
+            Ok(Some(None)) => {
+                let layer = kind::Established::<TOf<S>, POf<S>>::at();
+                let lent = driver.lend::<_, N, _>(&layer, |needs| {
+                    op.take().map(|op| op(LayerLoan::Live(needs)))
+                });
+                if let Ok(Some(Some(done))) = lent {
+                    return done;
+                }
+                // the connection's layer is missing from its tree
+                Some(unknown_end())
+            }
+            Ok(Some(Some(end))) => Some(end),
+            Ok(None) | Err(_) => None,
+        };
+        // invariant: the loan above took `op` only when it ran, and then
+        // gave its result
+        let op = op.take().expect("the layer was not lent");
+        let end = end.unwrap_or_else(|| {
+            lend_connection_record(driver, |kept| {
+                ConnectionHandleRemains::layer_end_once_ended(kept.as_deref(), id)
             })
+        });
+        K::lend_kept(sealed::Records(driver), |kept| {
+            op(LayerLoan::Ended(LayerEnded {
+                end,
+                left: kept.layer_mut(id),
+            }))
         })
     }
 }

@@ -130,6 +130,7 @@ use sakuya_connection::{
         Choices, CloseCauseOf, HostOf, StreamSetFamilyOf,
         application_handles::{
             credential::CredentialPointer,
+            layer_call::LayerLender,
             shared_stream::{SharedStreamSend, StreamAccess},
             stream::{StreamWrite, StreamWriter},
         },
@@ -140,10 +141,15 @@ use sakuya_connection::{
             ResumedParametersPolicy, UseConfiguredParameters,
         },
         send::SendTypes,
-        send_planning::{ComponentPublishing, HostSendStrategyTypes, StrategyPublisherFor},
+        send_planning::{
+            ComponentPublishing, HostSendStrategyTypes, StrategyPublisherFor,
+            StrategyPublisherForTicket,
+        },
         streams::{
             StreamSet, StreamSetFrameError, StreamWriterCredential, StreamsOf,
-            locked::application::LockedStreamSendShare, native_set::StreamSetPositions,
+            locked::application::LockedStreamSendShare,
+            native_set::StreamSetPositions,
+            owned::{OwnedStreamSet, ends::LentStreamSend},
             send::StreamIntent,
         },
     },
@@ -452,6 +458,40 @@ where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
     E: SharedEvents,
     C: CredentialPointer<StreamWriterCredential>,
+{
+    type CloseCause = Lc;
+
+    fn reset_at(
+        &mut self,
+        code: ApplicationErrorCode,
+        reliable_size: VarInt,
+    ) -> Result<(), ResetAtError<Lc>> {
+        self.reset_with(ResetStreamAtRequest {
+            code,
+            reliable_size,
+        })
+    }
+
+    type ReliableAcknowledged<'a>
+        = impl Future<Output = Result<VarInt, LayerEndedError<Lc>>> + 'a
+    where
+        Self: 'a;
+
+    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
+        let mut registration = None;
+        poll_fn(move |cx| self.poll_reliable_acknowledged(&mut registration, cx))
+    }
+}
+
+/// The sending part of a stream of an owned stream set resets at a reliable
+/// size with what the peer's parameters allow, those of this handshake once
+/// they are known ([`LentStreamSend::reset_with`]).
+impl<A, Lc, K, P, E, Ij> ResetStreamAt for LentStreamSend<A, Ij>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, ReliableStreamResets, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
 {
     type CloseCause = Lc;
 

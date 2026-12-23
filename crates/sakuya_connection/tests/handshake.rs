@@ -36,6 +36,8 @@ mod loopback;
 mod negotiation;
 #[path = "handshake/open_waiters.rs"]
 mod open_waiters;
+#[path = "handshake/reaction_panic.rs"]
+mod reaction_panic;
 #[path = "handshake/retransmitted_flights.rs"]
 mod retransmitted_flights;
 #[path = "handshake/stream_io.rs"]

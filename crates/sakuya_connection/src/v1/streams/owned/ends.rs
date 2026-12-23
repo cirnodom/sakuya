@@ -1,29 +1,37 @@
-//! The streams the set gives the application: handles that keep the entry to
-//! the layer and borrow it once for each operation, and the operations that
-//! give them.
+//! The streams the set gives the application: the operations that open and
+//! accept them ([`ApplicationStreams`]), and the handles these give
+//! ([`LentStreamSend`], [`LentStreamReceive`]), which keep the entry to the
+//! layer and borrow it once for each operation.
+
+mod receive;
+mod send;
 
 use core::{
     fmt,
     marker::PhantomData,
-    num::NonZeroUsize,
-    pin::Pin,
-    task::{Context, Poll, Waker},
+    task::{Poll, Waker},
 };
 
-use bytes::BufMut;
-use nitori_io::{ChunkSegment, Read, ReadChunk, ReadSegment};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::send_options::urgency::SendUrgency;
 use sakuya_wire_v1::stream_id::{Directionality, StreamId};
 
+pub use self::{receive::LentStreamReceive, send::LentStreamSend};
 use super::{
-    ChunkOf, OwnedStreamSet, ReadErrorOf, SharedEvents, StrategyPublisherForTicket, StreamIntent,
-    StreamWaiter, StreamWaiterToken, placed,
+    OwnedStreamSet, SharedEvents, StrategyPublisherForTicket, StreamIntent, StreamWaiter,
+    StreamWaiterToken, TryOpenStreamError, placed,
 };
 use crate::v1::application_handles::{
     layer_call::{LayerLender, LayerOperation},
+    stream::StreamWriter,
     stream_layer::ApplicationStreams,
 };
+
+/// The writer and the reader of a bidirectional stream.
+type BothEnds<A, Ij, Ro> = (
+    StreamWriter<LentStreamSend<A, Ij>>,
+    LentStreamReceive<A, Ij, Ro>,
+);
 
 /// Whatever the strategy, whose publisher takes the stream intents at `Ij`
 /// and gives the set's tickets for them.
@@ -35,13 +43,219 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
+    type SendStream = LentStreamSend<A, Ij>;
     type ReceiveStream = LentStreamReceive<A, Ij, Ro>;
+    type OpenBi = OpenBi<Ij, Ro>;
+    type OpenUni = OpenUni<Ij>;
+    type AcceptBi = AcceptBi<Ij, Ro>;
     type AcceptUni = AcceptUni<Ij, Ro>;
+
+    fn open_bi() -> OpenBi<Ij, Ro> {
+        OpenBi {
+            places: PhantomData,
+        }
+    }
+
+    fn open_uni() -> OpenUni<Ij> {
+        OpenUni {
+            places: PhantomData,
+        }
+    }
+
+    fn accept_bi() -> AcceptBi<Ij, Ro> {
+        AcceptBi {
+            places: PhantomData,
+        }
+    }
 
     fn accept_uni() -> AcceptUni<Ij, Ro> {
         AcceptUni {
             places: PhantomData,
         }
+    }
+
+    fn try_open_bi(
+        set: &mut Self,
+        publish: &mut A::Publisher,
+        lender: &A,
+    ) -> Result<BothEnds<A, Ij, Ro>, TryOpenStreamError<Lc>> {
+        let publish = &mut placed::<_, P, Ij>(publish);
+        set.open_next(publish, Directionality::Bidirectional, None)
+            .map(|id| both_ends(lender, id))
+            .ok_or(TryOpenStreamError::AtLimit)
+    }
+
+    fn try_open_uni(
+        set: &mut Self,
+        publish: &mut A::Publisher,
+        lender: &A,
+    ) -> Result<StreamWriter<LentStreamSend<A, Ij>>, TryOpenStreamError<Lc>> {
+        let publish = &mut placed::<_, P, Ij>(publish);
+        set.open_next(publish, Directionality::Unidirectional, None)
+            .map(|id| writer(lender.clone(), id))
+            .ok_or(TryOpenStreamError::AtLimit)
+    }
+}
+
+/// The writer of `id`, a stream the set just opened or accepted.
+fn writer<A, Lc, K, Rs, P, E, Ij>(lender: A, id: StreamId) -> StreamWriter<LentStreamSend<A, Ij>>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    StreamWriter::new(LentStreamSend::new(lender, id))
+}
+
+/// The writer and the reader of `id`, as [`writer`].
+fn both_ends<A, Lc, K, Rs, P, E, Ij, Ro>(lender: &A, id: StreamId) -> BothEnds<A, Ij, Ro>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    // The host's wrapper makes both clones before there is a handle: one
+    // dropped here, as a clone panics, would borrow the layer again.
+    let (sending, receiving) = (lender.clone(), lender.clone());
+    (writer(sending, id), LentStreamReceive::new(receiving, id))
+}
+
+/// Opening a bidirectional stream (`OpenBi`).
+pub struct OpenBi<Ij, Ro> {
+    places: PhantomData<fn() -> (Ij, Ro)>,
+}
+
+impl<Ij, Ro> fmt::Debug for OpenBi<Ij, Ro> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenBi").finish_non_exhaustive()
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij, Ro> LayerOperation<A> for OpenBi<Ij, Ro>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    type Output = BothEnds<A, Ij, Ro>;
+    type WaitRegistration = StreamWaiterToken;
+
+    fn poll(
+        &mut self,
+        set: &mut OwnedStreamSet<Lc, K, Rs, P, E>,
+        publish: &mut A::Publisher,
+        lender: &A,
+        wait: &mut Option<StreamWaiterToken>,
+        waker: &Waker,
+    ) -> Poll<BothEnds<A, Ij, Ro>> {
+        let publish = &mut placed::<_, P, Ij>(publish);
+        let waiter = StreamWaiter::new(wait, waker);
+        set.open_next(publish, Directionality::Bidirectional, Some(waiter))
+            .map_or(Poll::Pending, |id| Poll::Ready(both_ends(lender, id)))
+    }
+
+    fn cancel_wait(
+        set: &mut OwnedStreamSet<Lc, K, Rs, P, E>,
+        wait: StreamWaiterToken,
+    ) -> Option<Waker> {
+        set.withdraw_wait(wait)
+    }
+}
+
+/// Opening a unidirectional stream (`OpenUni`).
+pub struct OpenUni<Ij> {
+    places: PhantomData<fn() -> Ij>,
+}
+
+impl<Ij> fmt::Debug for OpenUni<Ij> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenUni").finish_non_exhaustive()
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij> LayerOperation<A> for OpenUni<Ij>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    type Output = StreamWriter<LentStreamSend<A, Ij>>;
+    type WaitRegistration = StreamWaiterToken;
+
+    fn poll(
+        &mut self,
+        set: &mut OwnedStreamSet<Lc, K, Rs, P, E>,
+        publish: &mut A::Publisher,
+        lender: &A,
+        wait: &mut Option<StreamWaiterToken>,
+        waker: &Waker,
+    ) -> Poll<StreamWriter<LentStreamSend<A, Ij>>> {
+        let publish = &mut placed::<_, P, Ij>(publish);
+        let waiter = StreamWaiter::new(wait, waker);
+        set.open_next(publish, Directionality::Unidirectional, Some(waiter))
+            .map_or(Poll::Pending, |id| Poll::Ready(writer(lender.clone(), id)))
+    }
+
+    fn cancel_wait(
+        set: &mut OwnedStreamSet<Lc, K, Rs, P, E>,
+        wait: StreamWaiterToken,
+    ) -> Option<Waker> {
+        set.withdraw_wait(wait)
+    }
+}
+
+/// Accepting the next bidirectional stream the peer opened (`AcceptBi`).
+pub struct AcceptBi<Ij, Ro> {
+    places: PhantomData<fn() -> (Ij, Ro)>,
+}
+
+impl<Ij, Ro> fmt::Debug for AcceptBi<Ij, Ro> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcceptBi").finish_non_exhaustive()
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij, Ro> LayerOperation<A> for AcceptBi<Ij, Ro>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    type Output = BothEnds<A, Ij, Ro>;
+    type WaitRegistration = StreamWaiterToken;
+
+    fn poll(
+        &mut self,
+        set: &mut OwnedStreamSet<Lc, K, Rs, P, E>,
+        _: &mut A::Publisher,
+        lender: &A,
+        wait: &mut Option<StreamWaiterToken>,
+        waker: &Waker,
+    ) -> Poll<BothEnds<A, Ij, Ro>> {
+        let waiter = StreamWaiter::new(wait, waker);
+        set.accept_next(Directionality::Bidirectional, waiter)
+            .map(|id| {
+                let (writer, reader) = both_ends(lender, id);
+                reader.keep_zero_rtt(set);
+                (writer, reader)
+            })
+    }
+
+    fn cancel_wait(
+        set: &mut OwnedStreamSet<Lc, K, Rs, P, E>,
+        wait: StreamWaiterToken,
+    ) -> Option<Waker> {
+        set.withdraw_wait(wait)
     }
 }
 
@@ -75,152 +289,19 @@ where
         wait: &mut Option<StreamWaiterToken>,
         waker: &Waker,
     ) -> Poll<LentStreamReceive<A, Ij, Ro>> {
-        set.accept_next(
-            Directionality::Unidirectional,
-            StreamWaiter::new(wait, waker),
-        )
-        .map(|id| LentStreamReceive::new(lender.clone(), id))
+        let waiter = StreamWaiter::new(wait, waker);
+        set.accept_next(Directionality::Unidirectional, waiter)
+            .map(|id| {
+                let reader = LentStreamReceive::new(lender.clone(), id);
+                reader.keep_zero_rtt(set);
+                reader
+            })
     }
 
     fn cancel_wait(
         set: &mut OwnedStreamSet<Lc, K, Rs, P, E>,
         wait: StreamWaiterToken,
     ) -> Option<Waker> {
-        let cancelled = set.set.cancel_wait(wait);
-        drop(cancelled.removed);
-        cancelled.next
-    }
-}
-
-/// The reader of a stream of an [`OwnedStreamSet`] (`LentStreamReceive`): it
-/// keeps the entry `A` to its layer, and each operation borrows the layer
-/// once.
-///
-/// `Ij` is where the stream intents are in the composition's sum of intents,
-/// and `Ro` this side's role. Dropping it gives the reading up, which borrows
-/// the layer too: it is not dropped while the connection is borrowed (see
-/// [`layer_call`](crate::v1::application_handles::layer_call)).
-#[must_use = "dropping a reader gives the reading up"]
-pub struct LentStreamReceive<A, Ij, Ro> {
-    lender: A,
-    stream_id: StreamId,
-    give_back: fn(&A, StreamId),
-    places: PhantomData<fn() -> (Ij, Ro)>,
-}
-
-impl<A, Ij, Ro> LentStreamReceive<A, Ij, Ro> {
-    /// The reader of `stream_id`, whose receiving part the set holds for it
-    /// from now on.
-    fn new<Lc, K, Rs, P, E>(lender: A, stream_id: StreamId) -> Self
-    where
-        A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
-        A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
-        Rs: StreamResets,
-        P: Clone + PartialEq + Default + SendUrgency,
-        E: SharedEvents,
-    {
-        Self {
-            lender,
-            stream_id,
-            // once the layer ended there is nothing to give back to
-            give_back: |lender, id| {
-                let _ = lender.with(|set, publish| {
-                    set.reclaim_reader_through(&mut placed::<_, P, Ij>(publish), id);
-                });
-            },
-            places: PhantomData,
-        }
-    }
-}
-
-/// Nothing of it is pinned.
-impl<A, Ij, Ro> Unpin for LentStreamReceive<A, Ij, Ro> {}
-
-nitori_call::family_receiver!(impl [A, Ij, Ro] for LentStreamReceive<A, Ij, Ro>);
-
-/// The set hears that the application no longer holds the receiving part.
-impl<A, Ij, Ro> Drop for LentStreamReceive<A, Ij, Ro> {
-    fn drop(&mut self) {
-        (self.give_back)(&self.lender, self.stream_id);
-    }
-}
-
-impl<A, Ij, Ro> fmt::Debug for LentStreamReceive<A, Ij, Ro> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LentStreamReceive")
-            .field("stream_id", &self.stream_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<A, Lc, K, Rs, P, E, Ij, Ro> Read for LentStreamReceive<A, Ij, Ro>
-where
-    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
-    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
-    Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
-    E: SharedEvents,
-{
-    type Error = ReadErrorOf<Lc, Rs>;
-    type Metadata = ();
-
-    fn poll_read<'visit, Output: BufMut + ?Sized>(
-        host: Pin<&mut Self::ReceiverView<'visit>>,
-        cx: &mut Context<'_>,
-        destination: &mut Output,
-    ) -> Poll<Result<Option<ReadSegment<()>>, Self::Error>>
-    where
-        Self: 'visit,
-    {
-        let reader = host.get_pin_mut().get_mut();
-        let id = reader.stream_id;
-        reader
-            .lender
-            .with(|set, publish| {
-                set.poll_read_into_through(&mut placed::<_, P, Ij>(publish), id, cx, destination)
-            })
-            .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
-            .map_ok(|count| {
-                NonZeroUsize::new(count).map(|count| ReadSegment {
-                    count,
-                    metadata: (),
-                })
-            })
-    }
-}
-
-/// Blocks as the set keeps them, cut at the maximum.
-impl<A, Lc, K, Rs, P, E, Ij, Ro> ReadChunk for LentStreamReceive<A, Ij, Ro>
-where
-    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
-    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
-    Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
-    E: SharedEvents,
-{
-    type Chunk = ChunkOf;
-
-    fn poll_read_chunk<'visit>(
-        host: Pin<&mut Self::ReceiverView<'visit>>,
-        cx: &mut Context<'_>,
-        maximum: NonZeroUsize,
-    ) -> Poll<Result<Option<ChunkSegment<Self::Chunk, ()>>, Self::Error>>
-    where
-        Self: 'visit,
-    {
-        let reader = host.get_pin_mut().get_mut();
-        let id = reader.stream_id;
-        reader
-            .lender
-            .with(|set, publish| {
-                set.poll_read_chunk_through(&mut placed::<_, P, Ij>(publish), id, cx, maximum)
-            })
-            .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
-            .map_ok(|chunk| {
-                chunk.map(|chunk| ChunkSegment {
-                    chunk,
-                    metadata: (),
-                })
-            })
+        set.withdraw_wait(wait)
     }
 }

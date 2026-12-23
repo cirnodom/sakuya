@@ -892,13 +892,36 @@ where
             }
             return Err(LayerEndedError::new(end.clone()).into());
         }
+        self.open_next(publish, directionality, waiter)
+            .ok_or(TryOpenStreamError::AtLimit)
+    }
+
+    /// As [`open_held_through`](Self::open_held_through) while the layer has
+    /// not ended; `None` at the limit.
+    fn open_next<H>(
+        &mut self,
+        publish: &mut H,
+        directionality: Directionality,
+        waiter: Option<StreamWaiter<'_>>,
+    ) -> Option<StreamId>
+    where
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    {
         let (opened, let_go) = self.set.open_local(directionality, waiter);
         if let Some(id) = opened {
             self.create_local_stream(id);
         }
         self.set.sync_intents(publish);
         drop(let_go);
-        opened.ok_or(TryOpenStreamError::AtLimit)
+        opened
+    }
+
+    /// The wait `wait` names is given up; the waker of the one to be woken in
+    /// its place, if there is one.
+    fn withdraw_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker> {
+        let cancelled = self.set.cancel_wait(wait);
+        drop(cancelled.removed);
+        cancelled.next
     }
 
     fn poll_accept_now(
@@ -1477,9 +1500,7 @@ where
         if self.panic_end.is_some() {
             return None;
         }
-        let cancelled = self.set.cancel_wait(wait);
-        drop(cancelled.removed);
-        cancelled.next
+        self.withdraw_wait(wait)
     }
 
     fn poll_accept_held(
@@ -1534,8 +1555,6 @@ where
         )
     }
 
-    /// The end moves to the transport when the close ends a stream that
-    /// was open; closing again moves nothing.
     fn close<Ij, Kp>(
         &mut self,
         publish: &mut StrategyPublisherOf<I>,
@@ -1544,11 +1563,7 @@ where
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        self.change_held_sending(
-            held.stream_id(),
-            &mut placed::<_, P, Ij>(publish),
-            |end, events, wakes| end.close_from(events, wakes),
-        )?
+        self.close_through(&mut placed::<_, P, Ij>(publish), held.stream_id())
     }
 
     fn reset<Ij, Kp>(
@@ -1560,11 +1575,7 @@ where
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        self.change_held_sending(
-            held.stream_id(),
-            &mut placed::<_, P, Ij>(publish),
-            |end, _, wakes| end.end_locally(wakes, |sender| Rs::reset(sender, code)),
-        )?
+        self.reset_through(&mut placed::<_, P, Ij>(publish), held.stream_id(), code)
     }
 
     fn reset_with<Ij, Kp>(
@@ -1576,27 +1587,15 @@ where
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        let support = self.set.peer_reset_support;
-        self.change_held_sending(
-            held.stream_id(),
-            &mut placed::<_, P, Ij>(publish),
-            |end, _, wakes| {
-                end.end_locally(wakes, |sender| Rs::reset_with(sender, support, request))
-            },
-        )?
+        self.reset_with_through(&mut placed::<_, P, Ij>(publish), held.stream_id(), request)
     }
 
-    /// Writes go into the send buffer at once: nothing is held back, and it
-    /// is ready at once.
     fn poll_flushed(
         &mut self,
         held: &StreamWriterCredential,
         _: &mut Context<'_>,
     ) -> Poll<Result<(), FlushError<Lc>>> {
-        Poll::Ready(match self.held_sending(held.stream_id()) {
-            Ok(end) => end.sender.flush(),
-            Err(ended) => Err(ended.into()),
-        })
+        Poll::Ready(self.flush_held(held.stream_id()))
     }
 
     fn poll_all_acknowledged(
@@ -1605,10 +1604,7 @@ where
         registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
-        match self.held_sending(held.stream_id()) {
-            Ok(end) => end.poll_all_acknowledged(registration, cx.waker()),
-            Err(ended) => Poll::Ready(Err(ended.into())),
-        }
+        self.poll_held_all_acknowledged(held.stream_id(), registration, cx.waker())
     }
 
     fn poll_reliable_acknowledged(
@@ -1617,10 +1613,7 @@ where
         registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        match self.held_sending(held.stream_id()) {
-            Ok(end) => end.poll_reliable_acknowledged(registration, cx.waker()),
-            Err(ended) => Poll::Ready(Err(ended)),
-        }
+        self.poll_held_reliable_acknowledged(held.stream_id(), registration, cx.waker())
     }
 
     fn poll_read_into<Ij, Kp, O: BufMut + ?Sized>(
@@ -1668,11 +1661,7 @@ where
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        self.change_held_receiving(
-            held.stream_id(),
-            &mut placed::<_, P, Ij>(publish),
-            |end, _, _| end.receiver.stop(code),
-        )?
+        self.stop_through(&mut placed::<_, P, Ij>(publish), held.stream_id(), code)
     }
 
     fn abort_reading<Ij, Kp>(
@@ -1683,26 +1672,11 @@ where
     ) where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        let readers = self.change_held_receiving(
-            held.stream_id(),
-            &mut placed::<_, P, Ij>(publish),
-            |end, _, _| {
-                end.receiver.abort_reading(code);
-                end.take_readers()
-            },
-        );
-        if let Ok(readers) = readers {
-            super::set_state::wake_part_waiters(readers);
-        }
+        self.abort_reading_through(&mut placed::<_, P, Ij>(publish), held.stream_id(), code);
     }
 
     fn received_zero_rtt(&self, held: &StreamReaderCredential) -> bool {
-        let id = held.stream_id();
-        self.set
-            .receivers
-            .get(&id)
-            .or_else(|| self.set.held_receivers.get(&id))
-            .is_some_and(|part| part.held && part.end.receiver.received_zero_rtt())
+        self.held_received_zero_rtt(held.stream_id())
     }
 
     fn supply_stream<Ij, Kp, W, Q, Idx>(

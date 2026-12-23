@@ -1,7 +1,8 @@
 //! What a stream's parts can be asked besides reading and writing bytes, one
 //! trait for each kind of request ([`StreamWrite`], [`ResetStream`],
 //! [`StopStream`], [`AbortReading`]), and the stream writer
-//! ([`StreamWriter`]), which holds what its writes send their data with.
+//! ([`StreamWriter`]), which holds what its writes send their data with. A
+//! handle of either part knows the stream's ID ([`StreamIdAccess`]).
 //!
 //! The bytes go through nitori_io only: a writer is a `Write` host, the
 //! reader of a stream set a `Read` and `ReadChunk` host, and operations such
@@ -39,7 +40,7 @@ use sakuya_stream_v1::{
         urgency::{SetSendUrgency, Urgency},
     },
 };
-use sakuya_wire_v1::application_error::ApplicationErrorCode;
+use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 use snafu::Snafu;
 
 /// What a stream's sending part can be asked besides taking bytes
@@ -182,6 +183,23 @@ pub trait AbortReading {
     fn abort_reading(&mut self, code: ApplicationErrorCode);
 }
 
+/// What knows the ID of its stream (`StreamIdAccess`): the handles of a
+/// stream's parts, which keep it.
+pub trait StreamIdAccess {
+    /// The stream's ID, also once the stream was reset or its layer ended.
+    ///
+    /// It names the stream within its layer only: once 0-RTT was rejected, the
+    /// next layer uses the same IDs again.
+    fn stream_id(&self) -> StreamId;
+}
+
+/// A borrowed share is of the same stream.
+impl<E: StreamIdAccess + ?Sized> StreamIdAccess for &mut E {
+    fn stream_id(&self) -> StreamId {
+        (**self).stream_id()
+    }
+}
+
 /// A borrowed share writes as the share does.
 impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
     type Parameters = E::Parameters;
@@ -316,6 +334,14 @@ impl<E: StreamWrite> StreamWriter<E> {
             share: &mut self.share,
             options: SendOptions::new(parameters, destination),
         }
+    }
+
+    /// The ID of the stream it writes, as [`StreamIdAccess::stream_id`].
+    pub fn stream_id(&self) -> StreamId
+    where
+        E: StreamIdAccess,
+    {
+        self.share.stream_id()
     }
 
     /// The writes from now on have `urgency`; what was written keeps its own.
