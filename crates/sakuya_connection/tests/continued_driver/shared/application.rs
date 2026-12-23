@@ -209,7 +209,12 @@ fn clones_exchange_stream_credentials_and_driver_drop_ends_all_access() {
 
     let mut bytes = &b"peer"[..];
     assert!(matches!(
-        peer_writer.poll_write(&mut cx, &mut bytes),
+        peer_writer.poll_write_with(
+            &mut cx,
+            &mut bytes,
+            &Default::default(),
+            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
+        ),
         Poll::Ready(Ok(_))
     ));
     assert!(bytes.is_empty());

@@ -14,5 +14,5 @@ pub use crate::v1::application_handles::{
         AcceptDetachedStreams, AcceptDetachedStreamsOwned, AcceptStreams, AcceptStreamsOwned,
         OpenDetachedStreams, OpenDetachedStreamsOwned, OpenStreams, OpenStreamsOwned,
     },
-    stream::{StreamRead, StreamWrite},
+    stream::{AbortReading, ResetStream, StopStream, StreamWrite},
 };

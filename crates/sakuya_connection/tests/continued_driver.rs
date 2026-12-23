@@ -292,7 +292,12 @@ fn a_direct_client_selects_owned_streams_and_receives_the_servers_first_stream()
     const DATA: &[u8] = b"late choice";
     let mut input = DATA;
     assert!(matches!(
-        writer.poll_write(&mut cx, &mut input),
+        writer.poll_write_with(
+            &mut cx,
+            &mut input,
+            &Default::default(),
+            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
+        ),
         Poll::Ready(Ok(_))
     ));
     assert!(input.is_empty());

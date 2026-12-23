@@ -375,7 +375,12 @@ fn a_panic_ends_the_waits_on_the_handles_and_on_a_stream() {
         };
         let mut input: &[u8] = b"waiting for its acknowledgement";
         assert!(matches!(
-            writer.poll_write(&mut Context::from_waker(Waker::noop()), &mut input),
+            writer.poll_write_with(
+                &mut Context::from_waker(Waker::noop()),
+                &mut input,
+                &Default::default(),
+                &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
+            ),
             Poll::Ready(Ok(_))
         ));
         let closed = Outer::new();
@@ -442,7 +447,12 @@ fn a_panic_after_recording_the_reason_before_reacting_keeps_the_first_reason() {
         };
         let mut input: &[u8] = b"waiting for its acknowledgement";
         assert!(matches!(
-            writer.poll_write(&mut Context::from_waker(Waker::noop()), &mut input),
+            writer.poll_write_with(
+                &mut Context::from_waker(Waker::noop()),
+                &mut input,
+                &Default::default(),
+                &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
+            ),
             Poll::Ready(Ok(_))
         ));
         let close_waiter = Outer::new();
@@ -726,7 +736,12 @@ fn writing_a_stream_wakes_the_driver_and_the_data_goes_out() {
         let woken = outer.wakes();
         let mut input: &[u8] = b"stream data";
         assert!(matches!(
-            writer.poll_write(&mut Context::from_waker(Waker::noop()), &mut input),
+            writer.poll_write_with(
+                &mut Context::from_waker(Waker::noop()),
+                &mut input,
+                &Default::default(),
+                &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
+            ),
             Poll::Ready(Ok(_))
         ));
         assert!(outer.wakes() > woken, "writing wakes the driving future");

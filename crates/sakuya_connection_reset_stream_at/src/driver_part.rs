@@ -64,8 +64,8 @@ impl<R: Clone + 'static> LocalTransportParametersArgs<Part> for ResetStreamAtCon
 }
 
 use super::{
-    Part, PeerResetStreamAtSupport, ResetStreamAt, ResetStreamAtChoices,
-    ResetStreamAtConnectionArgs, ResetStreamAtResumedParametersPolicyOf,
+    Part, PeerResetStreamAtSupport, ResetStreamAtChoices, ResetStreamAtConnectionArgs,
+    ResetStreamAtParameter, ResetStreamAtResumedParametersPolicyOf,
 };
 
 /// The reliable reset part in a driver composition.
@@ -128,7 +128,7 @@ impl<P, S> Contribute<PeerResetSupportReaders<S, Option<PeerResetStreamAtSupport
     for ReadPeerResetStreamAt<P>
 where
     P: FirstParameterPosition<Part>,
-    S: Lookup<Option<ResetStreamAt>, P::Index>,
+    S: Lookup<Option<ResetStreamAtParameter>, P::Index>,
 {
     type Needs = List![];
 }
@@ -140,14 +140,14 @@ impl<P, S>
     > for ReadPeerResetStreamAt<P>
 where
     P: FirstParameterPosition<Part>,
-    S: Lookup<Option<ResetStreamAt>, P::Index>,
+    S: Lookup<Option<ResetStreamAtParameter>, P::Index>,
 {
     fn each_run<I: Pos>(
         _: View<'_, Self::Needs, I>,
         reading: &mut ReadingPeerResetSupport<'_, S, Option<PeerResetStreamAtSupport>>,
     ) {
         reading.read(|slots, support| {
-            *support = Lookup::<Option<ResetStreamAt>, P::Index>::get(slots)
+            *support = Lookup::<Option<ResetStreamAtParameter>, P::Index>::get(slots)
                 .map(PeerResetStreamAtSupport::from_peer_parameter);
         });
     }
@@ -162,7 +162,7 @@ impl<P, S>
     > for ReadPeerResetStreamAt<P>
 where
     P: FirstParameterPosition<Part>,
-    S: Lookup<Option<ResetStreamAt>, P::Index>,
+    S: Lookup<Option<ResetStreamAtParameter>, P::Index>,
 {
     fn run(
         _: &mut PeerResetReaderLoan,

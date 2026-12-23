@@ -62,7 +62,12 @@ where
         for (writer, taken) in self.writers.iter_mut().zip(&mut self.taken) {
             let data = vec![0u8; STREAM_CREDIT - *taken];
             let mut input = &data[..];
-            let written = writer.poll_write(&mut Context::from_waker(Waker::noop()), &mut input);
+            let written = writer.poll_write_with(
+                &mut Context::from_waker(Waker::noop()),
+                &mut input,
+                &Default::default(),
+                &AnyActiveLinkPath.into(),
+            );
             match written {
                 Poll::Ready(Ok(_)) => {
                     let took = data.len() - input.len();

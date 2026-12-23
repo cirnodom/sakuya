@@ -445,7 +445,12 @@ where
     W: StreamWrite<Parameters: Default, Destination: From<AnyActiveLinkPath>>,
 {
     let mut input = Bytes::from(vec![0; len]);
-    match writer.poll_write(&mut Context::from_waker(Waker::noop()), &mut input) {
+    match writer.poll_write_with(
+        &mut Context::from_waker(Waker::noop()),
+        &mut input,
+        &Default::default(),
+        &AnyActiveLinkPath.into(),
+    ) {
         Poll::Ready(Ok(_)) => Some(len - input.remaining()),
         Poll::Pending => None,
         Poll::Ready(Err(_)) => panic!("the stream is writable"),

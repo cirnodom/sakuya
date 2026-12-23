@@ -122,7 +122,12 @@ fn has(flights: &[Flight], frame: &Seen) -> bool {
 macro_rules! write_all {
     ($writer:expr, $data:expr) => {{
         let mut input = &$data[..];
-        let written = $writer.poll_write(&mut Context::from_waker(Waker::noop()), &mut input);
+        let written = $writer.poll_write_with(
+            &mut Context::from_waker(Waker::noop()),
+            &mut input,
+            &Default::default(),
+            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath,
+        );
         assert!(matches!(written, Poll::Ready(Ok(_))), "{written:?}");
         assert!(input.is_empty(), "the stream takes all the bytes");
     }};

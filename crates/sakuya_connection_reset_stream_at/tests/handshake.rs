@@ -55,7 +55,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_reset_stream_at::{
-    self as reset_stream_at, ResetAtError, ResetStreamAtChoices, StreamResetAt,
+    self as reset_stream_at, ResetAtError, ResetStreamAt as _, ResetStreamAtChoices,
 };
 use sakuya_stream_reset_stream_at::send::ResetAtError as SendResetAtError;
 use sakuya_stream_v1::{

@@ -42,8 +42,8 @@ use sakuya_wire_v1::{
 use snafu::ResultExt as _;
 
 use crate::{
-    NoEstablishedLayerSnafu, Part, ResetStreamAt, ResetStreamAtConnectionErrorOf,
-    ResetStreamAtFrame, StreamSetSnafu, check_announced,
+    NoEstablishedLayerSnafu, Part, ResetStreamAtConnectionErrorOf, ResetStreamAtFrame,
+    ResetStreamAtParameter, StreamSetSnafu, check_announced,
 };
 
 /// The reliable reset extension's receiver.
@@ -148,7 +148,7 @@ sakuya_connection::__native_composition! {
             + FirstParameterPosition<Part>
             + ConnectionErrorPosition<Part>,
         TransportParameterSlots<P>:
-            Lookup<Option<ResetStreamAt>, <P as FirstParameterPosition<Part>>::Index>,
+            Lookup<Option<ResetStreamAtParameter>, <P as FirstParameterPosition<Part>>::Index>,
         P::ConnectionErrors:
             Alternative<ResetStreamAtConnectionErrorOf<P>, <P as ConnectionErrorPosition<Part>>::Index>,
         StreamResetsOfParts<P>: StreamResets<ResetFrame = ResetStreamAtFrame>,
@@ -181,7 +181,7 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     TransportParameterSlots<P>:
-        Lookup<Option<ResetStreamAt>, <P as FirstParameterPosition<Part>>::Index>,
+        Lookup<Option<ResetStreamAtParameter>, <P as FirstParameterPosition<Part>>::Index>,
     P::ConnectionErrors:
         Alternative<ResetStreamAtConnectionErrorOf<P>, <P as ConnectionErrorPosition<Part>>::Index>,
     StreamResetsOfParts<P>: StreamResets<ResetFrame = ResetStreamAtFrame>,

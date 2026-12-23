@@ -25,7 +25,7 @@
 //! [`capabilities::AwaitHandshake`], [`capabilities::TakeEstablishedLayers`],
 //! [`capabilities::AwaitLayerEnd`], [`established_layer::OpenStreams`],
 //! [`established_layer::AcceptStreams`], [`stream::StreamWrite`],
-//! [`stream::StreamRead`]), implemented on the handle, with where the
+//! [`stream::StopStream`]), implemented on the handle, with where the
 //! components it uses are and the place of the intent it publishes
 //! inferred where it is called; the [prelude](crate::prelude) brings them
 //! in. The bytes of a stream are read and written through nitori_io's

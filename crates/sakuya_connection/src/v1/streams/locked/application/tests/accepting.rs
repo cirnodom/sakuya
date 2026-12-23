@@ -33,9 +33,9 @@ fn accept_all(layer: &Layer) -> Vec<StreamId> {
     while let Poll::Ready(stream) = poll_once(pin!(layer.accept_bi()), Waker::noop()) {
         let (writer, reader) = stream.expect("the layer lives");
         assert_eq!(writer.share.part.lock().sender.stream_id(), {
-            reader.share.stream_id
+            reader.stream_id
         });
-        accepted.push(reader.share.stream_id);
+        accepted.push(reader.stream_id);
     }
     accepted
 }
@@ -69,9 +69,9 @@ fn a_stream_accepted_before_its_first_frame_is_accepted_once() {
     let (mut set, layer, _intake, mut publish) = client(100, 1000);
     data(&mut set, &mut publish, 5, 0, 5);
     let (_writer, mut first) = now(layer.accept_bi()).expect("stream 1");
-    assert_eq!(first.share.stream_id, id(1));
+    assert_eq!(first.stream_id, id(1));
     let (_writer, second) = now(layer.accept_bi()).expect("stream 5");
-    assert_eq!(second.share.stream_id, id(5));
+    assert_eq!(second.stream_id, id(5));
     let (wakes, waker) = counting();
     let mut accept = pin!(layer.accept_bi());
     assert!(poll_once(accept.as_mut(), &waker).is_pending());
@@ -113,7 +113,7 @@ fn a_frame_wakes_as_many_as_it_opens_streams_for_in_the_order_they_wait() {
         let Poll::Ready(Ok((_, reader))) = poll_once(wait.2.as_mut(), &wait.1) else {
             panic!("stream {stream} is there");
         };
-        assert_eq!(reader.share.stream_id, id(stream));
+        assert_eq!(reader.stream_id, id(stream));
     }
     let last = &mut waits[3];
     assert!(poll_once(last.2.as_mut(), &last.1).is_pending());
@@ -145,7 +145,7 @@ fn a_woken_wait_that_is_dropped_wakes_the_next() {
     let Poll::Ready(Ok((_, reader))) = poll_once(second.as_mut(), &second_waker) else {
         panic!("stream 1 is there");
     };
-    assert_eq!(reader.share.stream_id, id(1));
+    assert_eq!(reader.stream_id, id(1));
     // it got its stream: there is nothing to wake the third for
     drop(second);
     assert_eq!(counts(), [1, 1, 0]);
@@ -164,10 +164,7 @@ fn a_dropped_wait_leaves_no_waker_and_no_needless_wake() {
     assert!(poll_once(second.as_mut(), &second_waker).is_pending());
     data(&mut set, &mut publish, 3, 0, 1);
     assert_eq!(first_wakes.count(), 1);
-    assert_eq!(
-        now(layer.accept_uni()).expect("stream 3").share.stream_id,
-        id(3)
-    );
+    assert_eq!(now(layer.accept_uni()).expect("stream 3").stream_id, id(3));
     drop(first);
     assert_eq!(second_wakes.count(), 0);
     assert_eq!(Arc::strong_count(&second_wakes), 3, "the queue holds one");
@@ -187,7 +184,7 @@ fn a_stream_accepted_without_a_frame_is_reclaimed_once_both_are_done_with_it() {
     let ledger = || lock(&layer.set.shared.set).ledger.clone();
 
     let reader = now(layer.accept_uni()).expect("stream 3");
-    assert_eq!(reader.share.stream_id, id(3));
+    assert_eq!(reader.stream_id, id(3));
     assert_eq!(ledger().peer_limit(uni), count(3));
     assert_eq!(ledger().max_streams(uni), None);
 

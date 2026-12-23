@@ -80,9 +80,7 @@ use sakuya_stream_v1::{
         finish::{CloseError, ResetError},
         write::{FlushError, WriteError, WriteOutcome, WriteReport, WriteWait},
     },
-    send_options::{
-        NoSendOptions, SendOptions, destination::AnyActiveLinkPath, urgency::SendUrgency,
-    },
+    send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::SendUrgency},
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
@@ -121,7 +119,10 @@ use crate::{
                 TryOpenStreamError,
             },
             shared_stream::StreamAccess,
-            stream::{AllAcknowledgedError, StreamRead, StreamReader, StreamWrite, StreamWriter},
+            stream::{
+                AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamWrite,
+                StreamWriter,
+            },
         },
         events::{EventInitiator, NoEvents, SharedEvents},
         send::SendTypes,
@@ -334,7 +335,7 @@ where
         self.with_part(|end, wakes| end.close_from(&shared.events, wakes))?
     }
 
-    /// See [`StreamWrite::reset`].
+    /// See [`ResetStream::reset`].
     pub(super) fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Lc>> {
         self.with_part(|end, wakes| end.end_locally(wakes, |sender| Rs::reset(sender, code)))?
     }
@@ -489,9 +490,20 @@ where
         read_block(self.poll_read_with(cx, |end| end.receiver.read_chunk(maximum)))
     }
 
-    /// See [`StreamRead::stop`].
+    /// See [`StopStream::stop`].
     pub(super) fn stop(&mut self, code: ApplicationErrorCode) -> Result<(), StopError<Lc>> {
         self.with_part(|end| end.receiver.stop(code))?
+    }
+
+    /// See [`AbortReading::abort_reading`].
+    pub(super) fn abort_reading(&mut self, code: ApplicationErrorCode) {
+        let readers = self.with_part(|end| {
+            end.receiver.abort_reading(code);
+            end.take_readers()
+        });
+        if let Ok(readers) = readers {
+            crate::v1::streams::set_state::wake_part_waiters(readers);
+        }
     }
 
     /// Whether a STREAM frame of the stream arrived in a 0-RTT packet and
@@ -566,12 +578,12 @@ pub struct LockedStreamSendShare<
 }
 
 /// This side's share of a stream's receiving part in a [`LockedStreamSet`]
-/// (`LockedStreamReceiveShare`), which a [`StreamReader`] holds, as
+/// (`LockedStreamReceiveShare`), the reader of the stream, as
 /// [`LockedStreamSendShare`] is of a sending part.
 ///
 /// `Ro` is the role of this side, [`role::Client`] or [`role::Server`]: a
 /// server's reader also tells whether the stream had data in 0-RTT
-/// packets ([`StreamReader::received_zero_rtt`]).
+/// packets ([`received_zero_rtt`](Self::received_zero_rtt)).
 ///
 /// [`LockedStreamSet`]: super::LockedStreamSet
 pub struct LockedStreamReceiveShare<
@@ -734,7 +746,7 @@ where
 
 /// A writer with an independent share turns into one with a shared
 /// credential, which can be cloned.
-impl<Lc, K, Rs: StreamResets, P, H, E, O> StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E>, O>
+impl<Lc, K, Rs: StreamResets, P, H, E> StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E>>
 where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
@@ -742,32 +754,12 @@ where
 {
     /// The same writer with the credential behind the shared pointer `Q`
     /// ([`LockedStreamSendShare::into_shared`]).
-    #[allow(clippy::type_complexity)] // a writer of eight type parameters
-    pub fn into_shared<Q>(self) -> StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E, Q>, O>
+    #[allow(clippy::type_complexity)] // a writer of seven type parameters
+    pub fn into_shared<Q>(self) -> StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E, Q>>
     where
         Q: CredentialPointer<StreamWriterCredential> + From<StreamWriterCredential>,
     {
         self.map_share(LockedStreamSendShare::into_shared)
-    }
-}
-
-/// A reader with an independent share turns into one with a shared
-/// credential, which can be cloned.
-impl<Lc, K, Rs: StreamResets, P, H, Ro, E>
-    StreamReader<LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>>
-where
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    E: SharedEvents,
-{
-    /// The same reader with the credential behind the shared pointer `Q`
-    /// ([`LockedStreamReceiveShare::into_shared`]).
-    #[allow(clippy::type_complexity)] // a reader of eight type parameters
-    pub fn into_shared<Q>(self) -> StreamReader<LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, Q>>
-    where
-        Q: CredentialPointer<StreamReaderCredential> + From<StreamReaderCredential>,
-    {
-        StreamReader::new(self.share.into_shared())
     }
 }
 
@@ -834,10 +826,6 @@ where
         self.access().close()
     }
 
-    fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Lc>> {
-        self.access().reset(code)
-    }
-
     /// Writes go into the send buffer at once: nothing is held back, and it
     /// is done at once.
     fn flush(&mut self) -> Self::Flush<'_> {
@@ -846,6 +834,21 @@ where
 
     fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
         poll_fn(|cx| self.access().poll_all_acknowledged(cx))
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P, H, E, C> ResetStream
+    for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    E: SharedEvents,
+    C: CredentialPointer<StreamWriterCredential>,
+{
+    type CloseCause = Lc;
+
+    fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Lc>> {
+        self.access().reset(code)
     }
 }
 
@@ -909,7 +912,7 @@ where
 }
 
 /// The receiving part's STOP, under its lock.
-impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> StreamRead
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> StopStream
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
@@ -924,9 +927,35 @@ where
     }
 }
 
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> AbortReading
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    E: SharedEvents,
+    C: CredentialPointer<StreamReaderCredential>,
+{
+    fn abort_reading(&mut self, code: ApplicationErrorCode) {
+        self.access().abort_reading(code);
+    }
+}
+
+nitori_call::family_receiver!(
+    impl [
+        Lc,
+        K,
+        Rs: StreamResets,
+        P: Clone + PartialEq + Default + SendUrgency,
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+        Ro,
+        E: SharedEvents,
+        C: CredentialPointer<StreamReaderCredential>
+    ] for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
+);
+
 /// A reader of the locked set reads its receiving part.
 impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> Read
-    for StreamReader<LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>>
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
@@ -946,7 +975,6 @@ where
     {
         host.get_pin_mut()
             .get_mut()
-            .share
             .access()
             .poll_read_into(cx, destination)
             .map_ok(|count| {
@@ -961,7 +989,7 @@ where
 /// A reader of the locked set reads blocks of its receiving part, cut at
 /// the maximum.
 impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> ReadChunk
-    for StreamReader<LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>>
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
@@ -980,7 +1008,6 @@ where
     {
         host.get_pin_mut()
             .get_mut()
-            .share
             .access()
             .poll_read_chunk(cx, maximum)
             .map_ok(|chunk| {
@@ -998,12 +1025,11 @@ where
 ///
 /// ```compile_fail,E0599
 /// # use sakuya_connection::v1::{
-/// #     application_handles::stream::StreamReader,
 /// #     streams::locked::application::LockedStreamReceiveShare,
 /// # };
 /// # use kasen_handshake::role::Client;
 /// fn ask<Lc, K, Rs, P, H>(
-///     reader: &StreamReader<LockedStreamReceiveShare<Lc, K, Rs, P, H, Client>>,
+///     reader: &LockedStreamReceiveShare<Lc, K, Rs, P, H, Client>,
 /// ) -> bool
 /// where
 ///     Rs: sakuya_stream_sets::resets::StreamResets,
@@ -1018,7 +1044,7 @@ where
 /// }
 /// ```
 impl<Lc, K, Rs: StreamResets, P, H, E, C>
-    StreamReader<LockedStreamReceiveShare<Lc, K, Rs, P, H, role::Server, E, C>>
+    LockedStreamReceiveShare<Lc, K, Rs, P, H, role::Server, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
@@ -1033,7 +1059,7 @@ where
     /// takes no 0-RTT data receives none there, so it is `false` for every
     /// stream.
     pub fn received_zero_rtt(&self) -> bool {
-        self.share.access().received_zero_rtt()
+        self.access().received_zero_rtt()
     }
 }
 
@@ -1206,8 +1232,8 @@ fn handles<Lc, K, Rs: StreamResets, P, H, Ro, E>(
     id: StreamId,
     parts: FoundParts<Lc, K, Rs, P>,
 ) -> (
-    Option<StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E>, NoSendOptions>>,
-    Option<StreamReader<LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>>>,
+    Option<StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E>>>,
+    Option<LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>>,
 )
 where
     P: Clone + PartialEq + Default + SendUrgency,
@@ -1222,14 +1248,12 @@ where
             credential: Some(StreamWriterCredential::new(id)),
         })
     });
-    let reader = receiving.map(|part| {
-        StreamReader::new(LockedStreamReceiveShare {
-            part,
-            stream_id: id,
-            shared: Arc::clone(shared),
-            credential: Some(StreamReaderCredential::new(id)),
-            role: PhantomData,
-        })
+    let reader = receiving.map(|part| LockedStreamReceiveShare {
+        part,
+        stream_id: id,
+        shared: Arc::clone(shared),
+        credential: Some(StreamReaderCredential::new(id)),
+        role: PhantomData,
     });
     (writer, reader)
 }
@@ -1249,12 +1273,10 @@ fn expect_part<X>(part: Option<X>) -> X {
 }
 
 /// A writer of the locked set, publishing through `H`.
-type WriterOf<Lc, K, Rs, P, H, E> =
-    StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E>, NoSendOptions>;
+type WriterOf<Lc, K, Rs, P, H, E> = StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E>>;
 
 /// A reader of the locked set, publishing through `H`, of the side `Ro`.
-type ReaderOf<Lc, K, Rs, P, H, Ro, E> =
-    StreamReader<LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>>;
+type ReaderOf<Lc, K, Rs, P, H, Ro, E> = LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>;
 
 /// Open a bidirectional stream on the set `shared` now, publishing through
 /// a clone of its intake; at the limit, have `waiter` wait, if one is given.
@@ -1505,10 +1527,7 @@ where
     type OpenBiDetached<'a>
         = impl Future<
         Output = Result<
-            (
-                StreamWriter<Self::SendShare, NoSendOptions>,
-                StreamReader<Self::ReceiveShare>,
-            ),
+            (StreamWriter<Self::SendShare>, Self::ReceiveShare),
             LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
         >,
     >
@@ -1517,7 +1536,7 @@ where
     type OpenUniDetached<'a>
         = impl Future<
         Output = Result<
-            StreamWriter<Self::SendShare, NoSendOptions>,
+            StreamWriter<Self::SendShare>,
             LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
         >,
     >
@@ -1555,10 +1574,7 @@ where
     fn try_open_bi_detached(
         &self,
     ) -> Result<
-        (
-            StreamWriter<Self::SendShare, NoSendOptions>,
-            StreamReader<Self::ReceiveShare>,
-        ),
+        (StreamWriter<Self::SendShare>, Self::ReceiveShare),
         TryOpenStreamError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
     > {
         self.with_set::<_, K, H, Rs, P, E>(|shared| tried(open_bi_now(shared, None)))
@@ -1568,7 +1584,7 @@ where
     fn try_open_uni_detached(
         &self,
     ) -> Result<
-        StreamWriter<Self::SendShare, NoSendOptions>,
+        StreamWriter<Self::SendShare>,
         TryOpenStreamError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
     > {
         self.with_set::<_, K, H, Rs, P, E>(|shared| {
@@ -1744,10 +1760,7 @@ where
     type AcceptBiDetached<'a>
         = impl Future<
         Output = Result<
-            (
-                StreamWriter<Self::SendShare, NoSendOptions>,
-                StreamReader<Self::ReceiveShare>,
-            ),
+            (StreamWriter<Self::SendShare>, Self::ReceiveShare),
             LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
         >,
     >
@@ -1756,7 +1769,7 @@ where
     type AcceptUniDetached<'a>
         = impl Future<
         Output = Result<
-            StreamReader<Self::ReceiveShare>,
+            Self::ReceiveShare,
             LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
         >,
     >

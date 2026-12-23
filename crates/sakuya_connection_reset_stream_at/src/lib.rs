@@ -5,7 +5,7 @@
 //!
 //! With the part a composition resets its streams reliably
 //! ([`ReliableStreamResets`]): a stream writer may reset at a reliable
-//! size ([`StreamResetAt`]), which RESET_STREAM_AT announces, and a stream
+//! size ([`ResetStreamAt`]), which RESET_STREAM_AT announces, and a stream
 //! reader keeps the reliable size of the peer's. The part has no intents
 //! and no frame sources of its own: the reset frames of version 1's streams
 //! are those of the reset kind, RESET_STREAM_AT among them.
@@ -94,7 +94,7 @@ use sakuya_stream_v1::{
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List0, Lookup, PartsError, Sum, Sum0};
 use sakuya_wire_reset_stream_at::{
-    FrameType, ResetStreamAt, ResetStreamAtFrame,
+    FrameType, ResetStreamAt as ResetStreamAtParameter, ResetStreamAtFrame,
     codec::{self, ReadResetStreamAtFrameError},
 };
 use sakuya_wire_v1::parameters::{
@@ -290,7 +290,7 @@ impl StreamResets for ReliableStreamResets {
 }
 
 /// A reset at a reliable size, as a stream writer asks for it
-/// ([`StreamResetAt::reset_at`]): the request of the extension's reset kind
+/// ([`ResetStreamAt::reset_at`]): the request of the extension's reset kind
 /// (`ResetStreamAtRequest`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResetStreamAtRequest {
@@ -322,12 +322,15 @@ impl<Prev: Protocol> ProtocolStep<Prev> for Part {
 // ---- the stream writer ----
 
 /// What a stream's sending part can be asked besides [`StreamWrite`] in a
-/// composition with the extension (`StreamResetAt`): to reset at a reliable
+/// composition with the extension (`ResetStreamAt`): to reset at a reliable
 /// size.
 ///
 /// The semantics are those of the sending part
 /// (`sakuya_stream_reset_stream_at::send`).
-pub trait StreamResetAt: StreamWrite {
+pub trait ResetStreamAt {
+    /// This endpoint's reason for closing, which the layer's end carries.
+    type CloseCause;
+
     /// Resets the stream with `code`, keeping the reliable delivery of its
     /// first `reliable_size` bytes, and ends it with RESET_STREAM_AT, also
     /// for a reliable size of zero.
@@ -344,7 +347,7 @@ pub trait StreamResetAt: StreamWrite {
     ) -> Result<(), ResetAtError<Self::CloseCause>>;
 }
 
-/// [`StreamResetAt::reset_at`] fails; `C` is this endpoint's reason for
+/// [`ResetStreamAt::reset_at`] fails; `C` is this endpoint's reason for
 /// closing.
 #[derive(Debug, Clone, PartialEq, Eq, Snafu)]
 #[snafu(visibility(pub(crate)))]
@@ -371,7 +374,9 @@ impl<C> From<LayerEndedError<C>> for ResetAtError<C> {
 }
 
 /// A borrowed share resets as the share does.
-impl<E: StreamResetAt + ?Sized> StreamResetAt for &mut E {
+impl<E: ResetStreamAt + ?Sized> ResetStreamAt for &mut E {
+    type CloseCause = E::CloseCause;
+
     fn reset_at(
         &mut self,
         code: ApplicationErrorCode,
@@ -382,12 +387,14 @@ impl<E: StreamResetAt + ?Sized> StreamResetAt for &mut E {
 }
 
 /// The writer resets through its share.
-impl<E: StreamResetAt, O> StreamResetAt for StreamWriter<E, O> {
+impl<E: StreamWrite + ResetStreamAt> ResetStreamAt for StreamWriter<E> {
+    type CloseCause = <E as ResetStreamAt>::CloseCause;
+
     fn reset_at(
         &mut self,
         code: ApplicationErrorCode,
         reliable_size: VarInt,
-    ) -> Result<(), ResetAtError<E::CloseCause>> {
+    ) -> Result<(), ResetAtError<<E as ResetStreamAt>::CloseCause>> {
         self.share.reset_at(code, reliable_size)
     }
 }
@@ -395,7 +402,7 @@ impl<E: StreamResetAt, O> StreamResetAt for StreamWriter<E, O> {
 /// A share of a locked stream set resets at a reliable size with what the
 /// peer's parameters allow, those of this handshake once they are known
 /// ([`LockedStreamSendShare::reset_with`]).
-impl<Lc, K, P, H, E, C> StreamResetAt
+impl<Lc, K, P, H, E, C> ResetStreamAt
     for LockedStreamSendShare<Lc, K, ReliableStreamResets, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
@@ -403,6 +410,8 @@ where
     E: SharedEvents,
     C: CredentialPointer<StreamWriterCredential>,
 {
+    type CloseCause = Lc;
+
     fn reset_at(
         &mut self,
         code: ApplicationErrorCode,
@@ -420,7 +429,7 @@ type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposit
 
 /// A writer through the shared connection resets at a reliable size
 /// through the stream set, whatever it is ([`SharedStreamSend::reset_with`]).
-impl<S, C, I> StreamResetAt for SharedStreamSend<S, I, C>
+impl<S, C, I> ResetStreamAt for SharedStreamSend<S, I, C>
 where
     S: SharedConnection<Composition: StreamAccess>,
     ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
@@ -446,6 +455,8 @@ where
     sakuya_connection::v1::send_planning::PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
         StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
+
     fn reset_at(
         &mut self,
         code: ApplicationErrorCode,
@@ -554,7 +565,7 @@ impl<L: StreamResetsOf> TransportParameterValueErrorPart<Sum![TrailingBytesError
     ) -> ResetStreamAtConnectionErrorOf<L> {
         debug_assert_eq!(
             id,
-            <ResetStreamAt as sakuya_wire_v1::parameters::KeyedParameter>::ID,
+            <ResetStreamAtParameter as sakuya_wire_v1::parameters::KeyedParameter>::ID,
             "the extension has one parameter"
         );
         ConnectionError::ParameterValue {
@@ -624,13 +635,14 @@ fn reset_stream_at_kept(remembered: &PartSlots<Part>, sent: &PartSlots<Part>) ->
 impl<L, S, J> AcceptedZeroRttParametersPart<L, S, (J,)> for Part
 where
     L: StreamResetsOf,
-    S: Lookup<Option<ResetStreamAt>, J>,
+    S: Lookup<Option<ResetStreamAtParameter>, J>,
 {
     fn check_accepted(
         remembered: &S,
         received: &S,
     ) -> Result<(), ResetStreamAtConnectionErrorOf<L>> {
-        let announced = |slots: &S| Lookup::<Option<ResetStreamAt>, J>::get(slots).is_some();
+        let announced =
+            |slots: &S| Lookup::<Option<ResetStreamAtParameter>, J>::get(slots).is_some();
         ensure!(
             !announced(remembered) || announced(received),
             ZeroRttExtensionDisabledSnafu
@@ -681,7 +693,7 @@ impl FrameSetPart for Part {
 fn check_announced<R>(local: &LocalTransportParameters<Part>) -> Result<(), ConnectionError<R>> {
     let announced = local
         .sent()
-        .is_some_and(|slots| Lookup::<Option<ResetStreamAt>, _>::get(slots).is_some());
+        .is_some_and(|slots| Lookup::<Option<ResetStreamAtParameter>, _>::get(slots).is_some());
     ensure!(announced, NotAnnouncedSnafu);
     Ok(())
 }

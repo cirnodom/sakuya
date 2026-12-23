@@ -1,20 +1,19 @@
-//! The handles of a stream: the stream writer ([`StreamWriter`]) and the
-//! stream reader ([`StreamReader`]), what they can do besides reading and
-//! writing bytes ([`StreamWrite`], [`StreamRead`]), and what a writer sends
-//! its data with.
+//! What a stream's parts can be asked besides reading and writing bytes, one
+//! trait for each kind of request ([`StreamWrite`], [`ResetStream`],
+//! [`StopStream`], [`AbortReading`]), and the stream writer
+//! ([`StreamWriter`]), which holds what its writes send their data with.
 //!
-//! The bytes go through nitori_io only: a writer is a `Write` host, a
-//! reader a `Read` and `ReadChunk` host, and operations such as
-//! `write_all` or `read_exact` come from nitori_io's `calls`. What a stream
+//! The bytes go through nitori_io only: a writer is a `Write` host, the
+//! reader of a stream set a `Read` and `ReadChunk` host, and operations such
+//! as `write_all` or `read_exact` come from nitori_io's `calls`. What a stream
 //! does on close, reset, stop, flush and acknowledgment is the contract of
 //! the stream's sending and receiving parts in `sakuya_stream_v1`; the traits
-//! here state no other.
+//! here state no other. A handle has the traits its stream set supports.
 //!
-//! A writer carries the send parameters and destination its writes copy
-//! onto their data: [`NoSendOptions`] as opened or accepted, a
-//! [`SendOptions`] once set ([`StreamWriter::with_send_options`]). Without
-//! one it writes only when the parameters have a default and the
-//! destination can be had from [`AnyActiveLinkPath`].
+//! A writer always has send parameters and a destination, which its writes
+//! copy onto their data: as opened or accepted, the default parameters, to any
+//! active link path. A reader is the stream set's own type, with nothing
+//! around it.
 
 use core::{
     fmt,
@@ -34,14 +33,18 @@ use sakuya_stream_v1::{
         finish::{CloseError, ResetError},
         write::{FlushError, WriteError, WriteReport},
     },
-    send_options::{NoSendOptions, SendOptions, destination::AnyActiveLinkPath},
+    send_options::{
+        SendOptions,
+        destination::AnyActiveLinkPath,
+        urgency::{SetSendUrgency, Urgency},
+    },
 };
 use sakuya_wire_v1::application_error::ApplicationErrorCode;
 use snafu::Snafu;
 
 /// What a stream's sending part can be asked besides taking bytes
 /// (`StreamWrite`): the write primitive with the parameters and destination
-/// of the data, close, reset, flush and waiting for every byte and the end
+/// of the data, close, flush and waiting for every byte and the end
 /// to be acknowledged.
 ///
 /// The semantics are those of the sending part (`sakuya_stream_v1::send`):
@@ -84,43 +87,12 @@ pub trait StreamWrite {
         destination: &Self::Destination,
     ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, Self::CloseCause>>>;
 
-    /// [`poll_write_with`](Self::poll_write_with) with the default
-    /// parameters, to any active link path.
-    ///
-    /// # Errors
-    ///
-    /// As [`poll_write_with`](Self::poll_write_with).
-    #[allow(clippy::type_complexity)]
-    fn poll_write<B: Buf + ?Sized>(
-        &mut self,
-        cx: &mut Context<'_>,
-        input: &mut B,
-    ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, Self::CloseCause>>>
-    where
-        Self::Parameters: Default,
-        Self::Destination: From<AnyActiveLinkPath>,
-    {
-        self.poll_write_with(
-            cx,
-            input,
-            &Self::Parameters::default(),
-            &AnyActiveLinkPath.into(),
-        )
-    }
-
     /// Ends the stream normally after what was written.
     ///
     /// # Errors
     ///
     /// The sending part's [`CloseError`].
     fn close(&mut self) -> Result<(), CloseError<Self::CloseCause>>;
-
-    /// Resets the stream with `code`.
-    ///
-    /// # Errors
-    ///
-    /// The sending part's [`ResetError`].
-    fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Self::CloseCause>>;
 
     /// Done once every write that succeeded before it was handed to the
     /// transport; it waits neither for the data to be sent nor for it to be
@@ -161,20 +133,51 @@ pub enum AllAcknowledgedError<C> {
     },
 }
 
-/// What a stream's receiving part can be asked besides giving bytes
-/// (`StreamRead`): to have the peer stop sending.
+/// What can reset a stream's sending part (`ResetStream`).
 ///
-/// The semantics are those of the receiving part (`sakuya_stream_v1::receive`).
-pub trait StreamRead {
+/// The semantics are those of the sending part (`sakuya_stream_v1::send`).
+pub trait ResetStream {
     /// This endpoint's reason for closing, which the layer's end carries.
     type CloseCause;
 
-    /// Asks the peer to stop sending, with `code` (STOP_SENDING).
+    /// Resets the stream with `code`.
+    ///
+    /// # Errors
+    ///
+    /// The sending part's [`ResetError`].
+    fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Self::CloseCause>>;
+}
+
+/// What can have the peer stop sending on a stream (`StopStream`).
+///
+/// The semantics are those of the receiving part (`sakuya_stream_v1::receive`).
+pub trait StopStream {
+    /// This endpoint's reason for closing, which the layer's end carries.
+    type CloseCause;
+
+    /// Asks the peer to stop sending, with `code` (STOP_SENDING). What
+    /// arrived, and what still arrives, is read as before.
     ///
     /// # Errors
     ///
     /// The receiving part's [`StopError`].
     fn stop(&mut self, code: ApplicationErrorCode) -> Result<(), StopError<Self::CloseCause>>;
+}
+
+/// What can abandon the reading of a stream (`AbortReading`), for an upper
+/// protocol that gives up a stream whose reader the application still holds.
+pub trait AbortReading {
+    /// Abandons reading: the peer is asked to stop sending, with `code`
+    /// unless it was asked before, the data not read yet is dropped, and every
+    /// read from now on fails with
+    /// [`ReadError::Abandoned`](sakuya_stream_v1::receive::read::ReadError::Abandoned),
+    /// which carries `code`; the reads that wait through any share of the
+    /// stream are woken. `code` is the caller's, not always the one the peer
+    /// is sent: a request made before keeps its own.
+    ///
+    /// The end of the stream or an error that a read returned already stays.
+    /// Once the layer ended, nothing happens.
+    fn abort_reading(&mut self, code: ApplicationErrorCode);
 }
 
 /// A borrowed share writes as the share does.
@@ -206,10 +209,6 @@ impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
         (**self).close()
     }
 
-    fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<E::CloseCause>> {
-        (**self).reset(code)
-    }
-
     fn flush(&mut self) -> Self::Flush<'_> {
         (**self).flush()
     }
@@ -219,62 +218,89 @@ impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
     }
 }
 
+/// A borrowed share resets as the share does.
+impl<E: ResetStream + ?Sized> ResetStream for &mut E {
+    type CloseCause = E::CloseCause;
+
+    fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<E::CloseCause>> {
+        (**self).reset(code)
+    }
+}
+
+/// A borrowed share stops as the share does.
+impl<E: StopStream + ?Sized> StopStream for &mut E {
+    type CloseCause = E::CloseCause;
+
+    fn stop(&mut self, code: ApplicationErrorCode) -> Result<(), StopError<E::CloseCause>> {
+        (**self).stop(code)
+    }
+}
+
+/// A borrowed share abandons reading as the share does.
+impl<E: AbortReading + ?Sized> AbortReading for &mut E {
+    fn abort_reading(&mut self, code: ApplicationErrorCode) {
+        (**self).abort_reading(code);
+    }
+}
+
 // ---- the writer ----
 
 /// A stream writer (`StreamWriter`): the application's handle of a
 /// stream's sending part.
 ///
-/// `E` is the capability of the sending part — the way it reaches the
-/// part, through the shared connection or apart from it, with the pointer
-/// to the writer's credential — or a borrow of one
-/// ([`borrow_with_send_options`]); `O` the send parameters and destination
-/// its writes copy onto their data, [`NoSendOptions`] until set. It can be
-/// cloned where `E` can, as with a shared credential: several writers of
-/// the same stream write in whatever order they are called, and each that
-/// waits is woken. Once the last
-/// holder of the credential drops its writer, the stream is given up; what
-/// follows is the sending part's termination policy's.
+/// `E` is the share of the sending part the stream set gives, or a borrow of
+/// one ([`borrow_with_send_options`]); the writer adds the send parameters and
+/// destination its writes copy onto their data. It can be cloned where `E`
+/// can: each clone has send options of its own, several writers of the same
+/// stream write in whatever order they are called, and each that waits is
+/// woken. Once the last holder of the share drops it, the stream is given up;
+/// what follows is the sending part's termination policy's.
 ///
 /// [`borrow_with_send_options`]: Self::borrow_with_send_options
-#[derive(Clone)]
-pub struct StreamWriter<E, O> {
+pub struct StreamWriter<E: StreamWrite> {
     /// The share of the stream's sending part that the writer acts on.
     pub share: E,
-    options: O,
+    options: SendOptions<E::Parameters, E::Destination>,
 }
 
-impl<E> StreamWriter<E, NoSendOptions> {
-    /// The writer of the share `share`, with no send options.
-    pub(crate) fn new(share: E) -> Self {
+impl<E: StreamWrite> StreamWriter<E> {
+    /// The writer of the share `share`, with the default parameters, to any
+    /// active link path.
+    pub fn new(share: E) -> Self
+    where
+        E::Parameters: Default,
+        E::Destination: From<AnyActiveLinkPath>,
+    {
         Self {
             share,
-            options: NoSendOptions,
+            options: SendOptions::new(E::Parameters::default(), AnyActiveLinkPath.into()),
         }
     }
-}
 
-impl<E, O> StreamWriter<E, O> {
     /// The writer of what `map` makes of its share, with the same options.
-    pub(crate) fn map_share<F>(self, map: impl FnOnce(E) -> F) -> StreamWriter<F, O> {
+    pub(crate) fn map_share<F>(self, map: impl FnOnce(E) -> F) -> StreamWriter<F>
+    where
+        F: StreamWrite<Parameters = E::Parameters, Destination = E::Destination>,
+    {
         StreamWriter {
             share: map(self.share),
             options: self.options,
         }
     }
-}
 
-impl<E: StreamWrite, O> StreamWriter<E, O> {
     /// This writer with `parameters` and `destination` for its writes from
     /// now on.
-    pub fn with_send_options(
-        self,
-        parameters: E::Parameters,
-        destination: E::Destination,
-    ) -> StreamWriter<E, SendOptions<E::Parameters, E::Destination>> {
-        StreamWriter {
+    pub fn with_send_options(self, parameters: E::Parameters, destination: E::Destination) -> Self {
+        Self {
             share: self.share,
             options: SendOptions::new(parameters, destination),
         }
+    }
+
+    /// The send parameters and destination of the writes from now on; what
+    /// was written keeps those it was written with.
+    pub fn send_options_mut(&mut self) -> &mut SendOptions<E::Parameters, E::Destination> {
+        &mut self.options
     }
 
     /// A writer of the same share with `parameters` and `destination`, for
@@ -283,19 +309,32 @@ impl<E: StreamWrite, O> StreamWriter<E, O> {
         &mut self,
         parameters: E::Parameters,
         destination: E::Destination,
-    ) -> StreamWriter<&mut E, SendOptions<E::Parameters, E::Destination>> {
+    ) -> StreamWriter<&mut E> {
         StreamWriter {
             share: &mut self.share,
             options: SendOptions::new(parameters, destination),
         }
     }
+
+    /// The writes from now on have `urgency`; what was written keeps its own.
+    pub fn set_urgency(&mut self, urgency: Urgency)
+    where
+        E::Parameters: SetSendUrgency,
+    {
+        self.options.parameters_mut().set_urgency(urgency);
+    }
 }
 
-impl<E, P, D> StreamWriter<E, SendOptions<P, D>> {
-    /// The send parameters and destination of the writes from now on; what
-    /// was written keeps those it was written with.
-    pub fn send_options_mut(&mut self) -> &mut SendOptions<P, D> {
-        &mut self.options
+/// A clone writes through a clone of the share, with options of its own.
+impl<E> Clone for StreamWriter<E>
+where
+    E: StreamWrite<Parameters: Clone, Destination: Clone> + Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            share: self.share.clone(),
+            options: self.options.clone(),
+        }
     }
 }
 
@@ -303,7 +342,7 @@ impl<E, P, D> StreamWriter<E, SendOptions<P, D>> {
 /// parameters and destination of each call, not the writer's own.
 ///
 /// [`poll_write_with`]: StreamWrite::poll_write_with
-impl<E: StreamWrite, O> StreamWrite for StreamWriter<E, O> {
+impl<E: StreamWrite> StreamWrite for StreamWriter<E> {
     type Parameters = E::Parameters;
     type Destination = E::Destination;
     type CloseCause = E::CloseCause;
@@ -332,10 +371,6 @@ impl<E: StreamWrite, O> StreamWrite for StreamWriter<E, O> {
         self.share.close()
     }
 
-    fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<E::CloseCause>> {
-        self.share.reset(code)
-    }
-
     fn flush(&mut self) -> Self::Flush<'_> {
         self.share.flush()
     }
@@ -345,7 +380,22 @@ impl<E: StreamWrite, O> StreamWrite for StreamWriter<E, O> {
     }
 }
 
-impl<E, O: fmt::Debug> fmt::Debug for StreamWriter<E, O> {
+/// The writer resets through its share.
+impl<E: StreamWrite + ResetStream> ResetStream for StreamWriter<E> {
+    type CloseCause = <E as ResetStream>::CloseCause;
+
+    fn reset(
+        &mut self,
+        code: ApplicationErrorCode,
+    ) -> Result<(), ResetError<<E as ResetStream>::CloseCause>> {
+        self.share.reset(code)
+    }
+}
+
+impl<E> fmt::Debug for StreamWriter<E>
+where
+    E: StreamWrite<Parameters: fmt::Debug, Destination: fmt::Debug>,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StreamWriter")
             .field("options", &self.options)
@@ -353,38 +403,13 @@ impl<E, O: fmt::Debug> fmt::Debug for StreamWriter<E, O> {
     }
 }
 
-nitori_call::family_receiver!(impl [E, O] for StreamWriter<E, O>);
+nitori_call::family_receiver!(impl [E: StreamWrite] for StreamWriter<E>);
 
-/// One write of `writer` with `parameters` and `destination`, counted as
-/// nitori_io counts it: the bytes `input` was advanced by, with no report.
-#[allow(clippy::type_complexity)]
-fn poll_nitori_write<E: StreamWrite, B: Buf + ?Sized>(
-    share: &mut E,
-    cx: &mut Context<'_>,
-    input: &mut B,
-    parameters: &E::Parameters,
-    destination: &E::Destination,
-) -> Poll<Result<Option<WriteSegment<()>>, WriteError<E::WriteLimitReason, E::CloseCause>>> {
-    let before = input.remaining();
-    share
-        .poll_write_with(cx, input, parameters, destination)
-        .map_ok(|report| {
-            let taken = before - input.remaining();
-            debug_assert_eq!(
-                u64::try_from(taken).ok(),
-                Some(report.new_bytes.get()),
-                "the report counts the bytes taken"
-            );
-            NonZeroUsize::new(taken).map(|count| WriteSegment { count, report: () })
-        })
-}
-
-/// A writer with send options writes with them.
-impl<E, P, D> nitori_io::Write<()> for StreamWriter<E, SendOptions<P, D>>
+/// The writer writes with its send options, counted as nitori_io counts it:
+/// the bytes the input was advanced by, with no report.
+impl<E> nitori_io::Write<()> for StreamWriter<E>
 where
-    E: StreamWrite<Parameters = P, Destination = D> + Unpin,
-    P: Unpin,
-    D: Unpin,
+    E: StreamWrite<Parameters: Unpin, Destination: Unpin> + Unpin,
 {
     type Error = WriteError<E::WriteLimitReason, E::CloseCause>;
     type Report = ();
@@ -399,83 +424,22 @@ where
         Self: 'visit,
     {
         let this = host.get_pin_mut().get_mut();
-        poll_nitori_write(
-            &mut this.share,
-            cx,
-            input,
-            this.options.parameters(),
-            this.options.destination(),
-        )
+        let before = input.remaining();
+        this.share
+            .poll_write_with(
+                cx,
+                input,
+                this.options.parameters(),
+                this.options.destination(),
+            )
+            .map_ok(|report| {
+                let taken = before - input.remaining();
+                debug_assert_eq!(
+                    u64::try_from(taken).ok(),
+                    Some(report.new_bytes.get()),
+                    "the report counts the bytes taken"
+                );
+                NonZeroUsize::new(taken).map(|count| WriteSegment { count, report: () })
+            })
     }
 }
-
-/// A writer without send options writes with the default parameters, to
-/// any active link path, where the parameters have a default and the
-/// destination can be had from [`AnyActiveLinkPath`].
-impl<E> nitori_io::Write<()> for StreamWriter<E, NoSendOptions>
-where
-    E: StreamWrite<Parameters: Default, Destination: From<AnyActiveLinkPath>> + Unpin,
-{
-    type Error = WriteError<E::WriteLimitReason, E::CloseCause>;
-    type Report = ();
-
-    fn poll_write<'visit, Input: Buf + ?Sized>(
-        host: Pin<&mut Self::ReceiverView<'visit>>,
-        cx: &mut Context<'_>,
-        input: &mut Input,
-        _: &(),
-    ) -> Poll<Result<Option<WriteSegment<()>>, Self::Error>>
-    where
-        Self: 'visit,
-    {
-        let this = host.get_pin_mut().get_mut();
-        poll_nitori_write(
-            &mut this.share,
-            cx,
-            input,
-            &E::Parameters::default(),
-            &AnyActiveLinkPath.into(),
-        )
-    }
-}
-
-// ---- the reader ----
-
-/// A stream reader (`StreamReader`): the application's handle of a
-/// stream's receiving part.
-///
-/// `E` is the capability of the receiving part, as a writer's is of the
-/// sending part. The bytes are read through nitori_io's `Read` and
-/// `ReadChunk`, which the stream set implements for its readers. It can be
-/// cloned where `E` can: several readers of the same stream each take what
-/// they read, and each that waits is woken. Once the last holder of the credential drops its reader, the
-/// reading is given up; what follows is the receiving part's termination
-/// policy's.
-#[derive(Clone)]
-pub struct StreamReader<E> {
-    pub(crate) share: E,
-}
-
-impl<E> StreamReader<E> {
-    /// The reader of the share `share`.
-    pub(crate) fn new(share: E) -> Self {
-        Self { share }
-    }
-}
-
-/// The reader stops through its share.
-impl<E: StreamRead> StreamRead for StreamReader<E> {
-    type CloseCause = E::CloseCause;
-
-    fn stop(&mut self, code: ApplicationErrorCode) -> Result<(), StopError<E::CloseCause>> {
-        self.share.stop(code)
-    }
-}
-
-impl<E> fmt::Debug for StreamReader<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StreamReader").finish_non_exhaustive()
-    }
-}
-
-nitori_call::family_receiver!(impl [E] for StreamReader<E>);

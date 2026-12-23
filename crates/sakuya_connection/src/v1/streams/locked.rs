@@ -1406,6 +1406,18 @@ where
         }
     }
 
+    fn abort_reading<Ij, Kp>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        held: &StreamReaderCredential,
+        code: ApplicationErrorCode,
+    ) {
+        let id = held.stream_id();
+        if let Some(part) = self.shared.held_receiving(id) {
+            self.shared.receiving_access(&part, id).abort_reading(code);
+        }
+    }
+
     fn received_zero_rtt(&self, held: &StreamReaderCredential) -> bool {
         let id = held.stream_id();
         self.shared

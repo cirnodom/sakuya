@@ -42,7 +42,7 @@ use sakuya_stream_v1::{
         finish::{CloseError, ResetError},
         write::{FlushError, WriteError, WriteReport},
     },
-    send_options::{NoSendOptions, destination::AnyActiveLinkPath},
+    send_options::destination::AnyActiveLinkPath,
 };
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
@@ -63,7 +63,9 @@ use super::{
         AcceptStreams, EstablishedLayerHandle, LayerSelection, OpenStreams, SharedEstablishedLayer,
         TryOpenStreamError,
     },
-    stream::{AllAcknowledgedError, StreamRead, StreamReader, StreamWrite, StreamWriter},
+    stream::{
+        AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamWrite, StreamWriter,
+    },
 };
 use crate::{
     SAKUYA_AUTH,
@@ -113,7 +115,7 @@ pub struct SharedStreamSend<S, I, C: CredentialPointer<StreamWriterCredential>> 
 }
 
 /// The capability of a stream's receiving part through the shared
-/// connection (`SharedStreamReceive`), which a [`StreamReader`] holds, as
+/// connection (`SharedStreamReceive`), the reader of the stream, as
 /// [`SharedStreamSend`] is of a sending part.
 ///
 /// `Ro` is the role of this side, [`role::Client`] or [`role::Server`]: a
@@ -284,27 +286,21 @@ impl<S, I, C: CredentialPointer<StreamReaderCredential>, Ro> fmt::Debug
 
 /// A writer through the shared connection turns into one with a shared
 /// credential, which can be cloned.
-impl<S: Clone, I, O> StreamWriter<SharedStreamSend<S, I, StreamWriterCredential>, O> {
+impl<S: Clone, I> StreamWriter<SharedStreamSend<S, I, StreamWriterCredential>>
+where
+    SharedStreamSend<S, I, StreamWriterCredential>: StreamWrite,
+{
     /// The same writer with the credential behind the shared pointer `Q`
     /// ([`SharedStreamSend::into_shared`]).
-    pub fn into_shared<Q>(self) -> StreamWriter<SharedStreamSend<S, I, Q>, O>
+    pub fn into_shared<Q>(self) -> StreamWriter<SharedStreamSend<S, I, Q>>
     where
         Q: CredentialPointer<StreamWriterCredential> + From<StreamWriterCredential>,
-    {
+        SharedStreamSend<S, I, Q>: StreamWrite<
+                Parameters = <SharedStreamSend<S, I, StreamWriterCredential> as StreamWrite>::Parameters,
+                Destination = <SharedStreamSend<S, I, StreamWriterCredential> as StreamWrite>::Destination,
+            >,
+{
         self.map_share(SharedStreamSend::into_shared)
-    }
-}
-
-/// A reader through the shared connection turns into one with a shared
-/// credential, which can be cloned.
-impl<S: Clone, I, Ro> StreamReader<SharedStreamReceive<S, I, StreamReaderCredential, Ro>> {
-    /// The same reader with the credential behind the shared pointer `Q`
-    /// ([`SharedStreamReceive::into_shared`]).
-    pub fn into_shared<Q>(self) -> StreamReader<SharedStreamReceive<S, I, Q, Ro>>
-    where
-        Q: CredentialPointer<StreamReaderCredential> + From<StreamReaderCredential>,
-    {
-        StreamReader::new(self.share.into_shared())
     }
 }
 
@@ -516,7 +512,7 @@ where
     }
 
     /// The writer of `id`.
-    fn held_writer<I>(&self, id: StreamId) -> StreamWriter<SendOf<S, I>, NoSendOptions>
+    fn held_writer<I>(&self, id: StreamId) -> StreamWriter<SendOf<S, I>>
     where
         ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
         I: 'static,
@@ -537,7 +533,7 @@ where
     }
 
     /// The reader of `credential`.
-    fn held_reader<I>(&self, credential: StreamReaderCredential) -> StreamReader<ReceiveOf<S, I>>
+    fn held_reader<I>(&self, credential: StreamReaderCredential) -> ReceiveOf<S, I>
     where
         ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
         I: 'static,
@@ -551,11 +547,7 @@ where
             StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
         LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
     {
-        StreamReader::new(SharedStreamReceive::new(
-            self.reach().clone(),
-            credential,
-            Self::reclaim_reader::<I>,
-        ))
+        SharedStreamReceive::new(self.reach().clone(), credential, Self::reclaim_reader::<I>)
     }
 
     /// Open a stream of `directionality` now; at the limit, have `waiter`
@@ -657,10 +649,7 @@ where
     type OpenBi<'a>
         = impl Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendCapability, NoSendOptions>,
-                    StreamReader<Self::ReceiveCapability>,
-                ),
+                (StreamWriter<Self::SendCapability>, Self::ReceiveCapability),
                 LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
             >,
         > + 'a
@@ -669,7 +658,7 @@ where
     type OpenUni<'a>
         = impl Future<
             Output = Result<
-                StreamWriter<Self::SendCapability, NoSendOptions>,
+                StreamWriter<Self::SendCapability>,
                 LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
             >,
         > + 'a
@@ -699,10 +688,7 @@ where
     fn try_open_bi(
         &self,
     ) -> Result<
-        (
-            StreamWriter<Self::SendCapability, NoSendOptions>,
-            StreamReader<Self::ReceiveCapability>,
-        ),
+        (StreamWriter<Self::SendCapability>, Self::ReceiveCapability),
         TryOpenStreamError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
     > {
         self.open_held_now::<I>(Directionality::Bidirectional, None)
@@ -717,7 +703,7 @@ where
     fn try_open_uni(
         &self,
     ) -> Result<
-        StreamWriter<Self::SendCapability, NoSendOptions>,
+        StreamWriter<Self::SendCapability>,
         TryOpenStreamError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
     > {
         self.open_held_now::<I>(Directionality::Unidirectional, None)
@@ -910,10 +896,7 @@ where
     type AcceptBi<'a>
         = impl Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendCapability, NoSendOptions>,
-                    StreamReader<Self::ReceiveCapability>,
-                ),
+                (StreamWriter<Self::SendCapability>, Self::ReceiveCapability),
                 LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
             >,
         > + 'a
@@ -922,7 +905,7 @@ where
     type AcceptUni<'a>
         = impl Future<
             Output = Result<
-                StreamReader<Self::ReceiveCapability>,
+                Self::ReceiveCapability,
                 LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
             >,
         > + 'a
@@ -1153,14 +1136,6 @@ where
             .unwrap_or_else(|ended| Err(ended.into()))
     }
 
-    fn reset(
-        &mut self,
-        code: ApplicationErrorCode,
-    ) -> Result<(), ResetError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> {
-        self.with_held(|set, publish, held| set.reset::<I, _>(publish, held, code))
-            .unwrap_or_else(|ended| Err(ended.into()))
-    }
-
     fn flush(&mut self) -> Self::Flush<'_> {
         poll_fn(|cx| {
             self.with_held(|set, _, held| set.poll_flushed(held, cx))
@@ -1176,8 +1151,40 @@ where
     }
 }
 
+/// A writer through the shared connection resets through the stream set.
+impl<S, C, I> ResetStream for SharedStreamSend<S, I, C>
+where
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
+    I: 'static,
+    C: CredentialPointer<StreamWriterCredential>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
+        >,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
+{
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
+
+    fn reset(
+        &mut self,
+        code: ApplicationErrorCode,
+    ) -> Result<(), ResetError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> {
+        self.with_held(|set, publish, held| set.reset::<I, _>(publish, held, code))
+            .unwrap_or_else(|ended| Err(ended.into()))
+    }
+}
+
 /// A reader through the shared connection stops through the stream set.
-impl<S, C, I, Ro> StreamRead for SharedStreamReceive<S, I, C, Ro>
+impl<S, C, I, Ro> StopStream for SharedStreamReceive<S, I, C, Ro>
 where
     S: SharedConnection<Composition: StreamAccess>,
     ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
@@ -1208,8 +1215,40 @@ where
     }
 }
 
+/// A reader through the shared connection abandons reading through the stream
+/// set.
+impl<S, C, I, Ro> AbortReading for SharedStreamReceive<S, I, C, Ro>
+where
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
+    I: 'static,
+    C: CredentialPointer<StreamReaderCredential>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
+        >,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
+{
+    fn abort_reading(&mut self, code: ApplicationErrorCode) {
+        // once the layer ended there is nothing left to abandon
+        let _ = self.with_held(|set, publish, held| set.abort_reading::<I, _>(publish, held, code));
+    }
+}
+
+nitori_call::family_receiver!(
+    impl [S, I, C: CredentialPointer<StreamReaderCredential>, Ro] for SharedStreamReceive<S, I, C, Ro>
+);
+
 /// A reader through the shared connection reads through the stream set.
-impl<S, C, I, Ro> Read for StreamReader<SharedStreamReceive<S, I, C, Ro>>
+impl<S, C, I, Ro> Read for SharedStreamReceive<S, I, C, Ro>
 where
     S: SharedConnection<Composition: StreamAccess>,
     ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
@@ -1242,7 +1281,6 @@ where
     {
         host.get_pin_mut()
             .get_mut()
-            .share
             .with_held(|set, publish, held| {
                 set.poll_read_into::<I, _, Output>(publish, held, cx, destination)
             })
@@ -1258,7 +1296,7 @@ where
 
 /// A reader through the shared connection reads blocks through the stream
 /// set, cut at the maximum.
-impl<S, C, I, Ro> ReadChunk for StreamReader<SharedStreamReceive<S, I, C, Ro>>
+impl<S, C, I, Ro> ReadChunk for SharedStreamReceive<S, I, C, Ro>
 where
     S: SharedConnection<Composition: StreamAccess>,
     ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
@@ -1294,7 +1332,6 @@ where
     {
         host.get_pin_mut()
             .get_mut()
-            .share
             .with_held(|set, publish, held| set.poll_read_chunk::<I, _>(publish, held, cx, maximum))
             .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
             .map_ok(|chunk| {
@@ -1311,10 +1348,10 @@ where
 ///
 /// ```compile_fail,E0599
 /// # use sakuya_connection::v1::application_handles::{
-/// #     shared_stream::SharedStreamReceive, stream::StreamReader,
+/// #     shared_stream::SharedStreamReceive,
 /// # };
 /// # use kasen_handshake::role::Client;
-/// fn ask<S, I, C>(reader: &StreamReader<SharedStreamReceive<S, I, C, Client>>) -> bool
+/// fn ask<S, I, C>(reader: &SharedStreamReceive<S, I, C, Client>) -> bool
 /// where
 ///     C: sakuya_connection::v1::application_handles::credential::CredentialPointer<
 ///         sakuya_connection::v1::streams::StreamReaderCredential,
@@ -1323,7 +1360,7 @@ where
 ///     reader.received_zero_rtt()
 /// }
 /// ```
-impl<S, C, I> StreamReader<SharedStreamReceive<S, I, C, role::Server>>
+impl<S, C, I> SharedStreamReceive<S, I, C, role::Server>
 where
     S: SharedConnection<Composition: StreamAccess>,
     ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
@@ -1350,8 +1387,7 @@ where
     /// shared reader holding this stream's credential last read it from the
     /// set; every read and stop reads it too.
     pub fn received_zero_rtt(&self) -> bool {
-        self.share
-            .with_held(|set, _, held| set.received_zero_rtt(held))
-            .unwrap_or_else(|_| self.share.cached_zero_rtt())
+        self.with_held(|set, _, held| set.received_zero_rtt(held))
+            .unwrap_or_else(|_| self.cached_zero_rtt())
     }
 }

@@ -131,7 +131,12 @@ impl Wire {
         let (mut writer, reader) = layer.try_open_bi().expect("the peer grants streams");
         let data = vec![7; len];
         let mut input = &data[..];
-        let written = writer.poll_write(&mut Context::from_waker(Waker::noop()), &mut input);
+        let written = writer.poll_write_with(
+            &mut Context::from_waker(Waker::noop()),
+            &mut input,
+            &Default::default(),
+            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath,
+        );
         assert!(matches!(written, Poll::Ready(Ok(_))), "{written:?}");
         assert!(input.is_empty(), "the stream takes all {len} bytes");
         (layer, writer, reader)

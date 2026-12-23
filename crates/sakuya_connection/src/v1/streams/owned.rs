@@ -1653,6 +1653,27 @@ where
         )?
     }
 
+    fn abort_reading<Ij, Kp>(
+        &mut self,
+        publish: &mut StrategyPublisherOf<I>,
+        held: &StreamReaderCredential,
+        code: ApplicationErrorCode,
+    ) where
+        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
+    {
+        let readers = self.change_held_receiving(
+            held.stream_id(),
+            &mut placed::<_, P, Ij>(publish),
+            |end, _, _| {
+                end.receiver.abort_reading(code);
+                end.take_readers()
+            },
+        );
+        if let Ok(readers) = readers {
+            super::set_state::wake_part_waiters(readers);
+        }
+    }
+
     fn received_zero_rtt(&self, held: &StreamReaderCredential) -> bool {
         let id = held.stream_id();
         self.set

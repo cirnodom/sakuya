@@ -554,7 +554,7 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
     ///
     /// # Errors
     ///
-    /// As [`StreamWrite::reset`](super::application_handles::stream::StreamWrite::reset),
+    /// As [`ResetStream::reset`](super::application_handles::stream::ResetStream::reset),
     /// and as [`poll_write`](Self::poll_write) for a credential that came
     /// back.
     fn reset<Ij, Kp>(
@@ -661,7 +661,7 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
     ///
     /// # Errors
     ///
-    /// As [`StreamRead::stop`](super::application_handles::stream::StreamRead::stop),
+    /// As [`StopStream::stop`](super::application_handles::stream::StopStream::stop),
     /// and as [`poll_read_into`](Self::poll_read_into) for a credential
     /// that came back.
     fn stop<Ij, Kp>(
@@ -671,6 +671,18 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
         code: ApplicationErrorCode,
     ) -> Result<(), StopError<Lc>>
     where
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
+
+    /// Abandons reading the receiving part of `held`, with `code`, as
+    /// [`AbortReading::abort_reading`](super::application_handles::stream::AbortReading::abort_reading)
+    /// says; nothing happens for a credential that came back.
+    fn abort_reading<Ij, Kp>(
+        &mut self,
+        publish: &mut StrategyPublisherOf<I>,
+        held: &StreamReaderCredential,
+        code: ApplicationErrorCode,
+    ) where
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
 

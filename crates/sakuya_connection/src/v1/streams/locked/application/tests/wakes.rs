@@ -100,7 +100,6 @@ fn waiting_reader(layer: &Layer) -> (Arc<Seen>, Reader, TestWriter<NoEvents>) {
     let (seen, waker) = probe(layer);
     assert!(
         reader
-            .share
             .access()
             .poll_read_chunk(&mut Context::from_waker(&waker), NonZeroUsize::MAX)
             .is_pending()

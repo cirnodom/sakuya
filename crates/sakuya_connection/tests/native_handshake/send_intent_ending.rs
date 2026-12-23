@@ -220,7 +220,12 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
     common::ending::end_at_next_role_change(STREAM_INTENT);
     let mut input: &[u8] = b"publish again";
     assert!(matches!(
-        writer.poll_write(&mut Context::from_waker(Waker::noop()), &mut input),
+        writer.poll_write_with(
+            &mut Context::from_waker(Waker::noop()),
+            &mut input,
+            &Default::default(),
+            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
+        ),
         Poll::Ready(Ok(_))
     ));
     assert!(input.is_empty());

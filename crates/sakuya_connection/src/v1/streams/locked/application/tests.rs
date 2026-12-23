@@ -360,10 +360,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-type Writer = StreamWriter<
-    LockedStreamSendShare<(), Ticket, Rfc9000StreamResets, Urgency, Intake>,
-    SendOptions<Urgency, AnyActiveLinkPath>,
->;
+type Writer = StreamWriter<LockedStreamSendShare<(), Ticket, Rfc9000StreamResets, Urgency, Intake>>;
 
 /// Write `input` once through `writer`, with its own options.
 fn poll_write(writer: &mut Writer, input: &mut Bytes, waker: &Waker) -> Poll<usize> {
@@ -495,7 +492,6 @@ fn every_holder_that_waits_is_woken() {
         let mut cx = Context::from_waker(waker);
         assert!(
             reader
-                .share
                 .access()
                 .poll_read_chunk(&mut cx, maximum)
                 .is_pending()
@@ -520,7 +516,6 @@ fn a_read_without_data_waits_for_a_stream_frame() {
     let mut cx = Context::from_waker(&waker);
     assert!(
         reader
-            .share
             .access()
             .poll_read_chunk(&mut cx, maximum)
             .is_pending()
@@ -535,7 +530,7 @@ fn a_read_without_data_waits_for_a_stream_frame() {
     assert_eq!(wakes.count(), 1);
     intake.published();
     let mut read = 0;
-    while let Poll::Ready(chunk) = reader.share.access().poll_read_chunk(&mut cx, maximum) {
+    while let Poll::Ready(chunk) = reader.access().poll_read_chunk(&mut cx, maximum) {
         read += chunk.expect("read").expect("data").len();
     }
     assert_eq!(read, 900);
@@ -563,7 +558,6 @@ fn every_wait_ends_with_the_same_end_of_the_layer() {
     let mut cx = Context::from_waker(&waker);
     assert!(
         reader
-            .share
             .access()
             .poll_read_chunk(&mut cx, maximum)
             .is_pending()
@@ -588,7 +582,7 @@ fn every_wait_ends_with_the_same_end_of_the_layer() {
         Poll::Ready(Err(WriteError::LayerEnded { source })) if source == expected
     ));
     assert!(matches!(
-        reader.share.access().poll_read_chunk(&mut cx, maximum),
+        reader.access().poll_read_chunk(&mut cx, maximum),
         Poll::Ready(Err(ReadError::LayerEnded { source })) if source == expected
     ));
     assert!(matches!(
@@ -732,7 +726,7 @@ fn an_owned_accept_goes_to_another_thread() {
     let (mut set, layer, _intake, mut publish) = client(100, 1000);
     let accept = layer.accept_uni_owned();
     drop(layer);
-    let accepting = thread::spawn(move || block_on(accept).map(|reader| reader.share.stream_id));
+    let accepting = thread::spawn(move || block_on(accept).map(|reader| reader.stream_id));
     lent(&mut set)
         .on_stream_frame(&mut publish, EncryptionLevel::OneRtt, stream_frame(3, 0, 4))
         .expect("taken");
@@ -757,7 +751,7 @@ fn a_servers_reader_tells_whether_its_stream_had_data_in_zero_rtt_packets() {
         .expect("taken");
     let (_writer, mut zero_rtt) = now(layer.accept_bi()).expect("stream 0");
     let (_writer, one_rtt) = now(layer.accept_bi()).expect("stream 4");
-    assert_eq!(zero_rtt.share.stream_id, id(0));
+    assert_eq!(zero_rtt.stream_id, id(0));
     assert!(
         !zero_rtt.received_zero_rtt(),
         "nothing came in 0-RTT packets yet"
@@ -807,7 +801,6 @@ fn the_drivers_panic_ends_every_wait_and_changes_no_stream() {
     let mut cx = Context::from_waker(&waker);
     assert!(
         reader
-            .share
             .access()
             .poll_read_chunk(&mut cx, maximum)
             .is_pending()
@@ -839,7 +832,7 @@ fn the_drivers_panic_ends_every_wait_and_changes_no_stream() {
         ));
     }
     assert!(matches!(
-        reader.share.access().poll_read_chunk(&mut cx, maximum),
+        reader.access().poll_read_chunk(&mut cx, maximum),
         Poll::Ready(Err(ReadError::LayerEnded { source })) if source == expected
     ));
     assert!(matches!(
@@ -909,14 +902,7 @@ fn fin_frame(stream: u32, offset: u32, len: usize) -> StreamFrame<&'static [u8]>
 
 /// Send what `writer` wrote and its FIN, and acknowledge it all, as the
 /// driver does.
-fn send_and_acknowledge<O>(
-    set: &mut Set,
-    publish: &mut Publish,
-    writer: &StreamWriter<
-        LockedStreamSendShare<(), Ticket, Rfc9000StreamResets, Urgency, Intake>,
-        O,
-    >,
-) {
+fn send_and_acknowledge(set: &mut Set, publish: &mut Publish, writer: &Writer) {
     let sent = writer.share.part.lock().send_all();
     for summary in sent {
         lent(set).on_frame_delivered(publish, StreamSetFrameSummary::Stream(summary));
@@ -1365,6 +1351,7 @@ fn a_set_without_events_reclaims_as_one_with_them() {
     assert!(is_reclaimed(&set, 2));
 }
 
+mod abort_reading;
 mod accepting;
 mod data_blocked;
 mod local_end;

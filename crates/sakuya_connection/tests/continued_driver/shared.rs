@@ -272,7 +272,12 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
     let sender = Outer::new();
     let mut cx = Context::from_waker(sender.waker());
     assert!(matches!(
-        writer.poll_write(&mut cx, &mut input),
+        writer.poll_write_with(
+            &mut cx,
+            &mut input,
+            &Default::default(),
+            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
+        ),
         Poll::Ready(Ok(_))
     ));
     assert!(input.is_empty());

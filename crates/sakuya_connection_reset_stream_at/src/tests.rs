@@ -30,7 +30,7 @@ fn a_composition_with_the_extension_resets_reliably() {
 /// FRAME_ENCODING_ERROR, for the frame's type.
 #[test]
 fn a_reset_stream_at_without_the_parameter_announced_is_a_frame_encoding_error() {
-    let not_sent = LocalTransportParameters::Configured(list![Some(ResetStreamAt)]);
+    let not_sent = LocalTransportParameters::Configured(list![Some(ResetStreamAtParameter)]);
     let left_out = LocalTransportParameters::Sent(list![None]);
     for local in [not_sent, left_out] {
         let error = check_announced::<OnResetStreamError>(&local).expect_err("not announced");
@@ -38,7 +38,7 @@ fn a_reset_stream_at_without_the_parameter_announced_is_a_frame_encoding_error()
         assert_eq!(error.code(), TransportErrorCode::FRAME_ENCODING_ERROR);
         assert_eq!(error.frame_type(), Some(VarInt::from_u32(0x24)));
     }
-    let announced = LocalTransportParameters::Sent(list![Some(ResetStreamAt)]);
+    let announced = LocalTransportParameters::Sent(list![Some(ResetStreamAtParameter)]);
     assert!(check_announced::<OnResetStreamError>(&announced).is_ok());
 }
 
@@ -72,7 +72,7 @@ fn a_peer_parameter_with_a_value_is_a_transport_parameter_error() {
 fn a_resumed_reset_stream_at_is_not_left_out() {
     use sakuya_connection::v1::parameters::{ResumedParametersDecision, resume_tests::*};
 
-    let announced = list![Some(ResetStreamAt)];
+    let announced = list![Some(ResetStreamAtParameter)];
     let left_out = list![None];
     let cases = [
         (announced, announced, true),
@@ -110,7 +110,7 @@ fn a_remembered_reset_stream_at_left_out_fails_the_check_of_accepted_0_rtt() {
     let parameters = |announced: bool| {
         let mut parameters = TransportParameters::<Bytes, WithExtension>::new();
         if announced {
-            parameters.set(ResetStreamAt);
+            parameters.set(ResetStreamAtParameter);
         }
         parameters.known
     };

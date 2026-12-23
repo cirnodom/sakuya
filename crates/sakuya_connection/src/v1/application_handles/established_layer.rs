@@ -24,15 +24,12 @@ use core::{fmt, future::Future};
 
 use bytes::Bytes;
 use kasen_handshake::{extension::alpn::ProtocolName, role, server::targets::SelectedTarget};
-use sakuya_stream_v1::{
-    connection::{AbortCause, CloseReason, LayerEnd, LayerEndedError},
-    send_options::NoSendOptions,
-};
+use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd, LayerEndedError};
 use snafu::Snafu;
 
 use super::{
     connection::{LayerId, LayerSelectionOf},
-    stream::{StreamReader, StreamWriter},
+    stream::{StreamWrite, StreamWriter},
 };
 use crate::{
     connection_driver::ConnectionComposition,
@@ -225,12 +222,12 @@ impl<T> LayerSelection for SelectedTarget<T> {
 /// `I` is where the stream intents are in the composition's sum of
 /// intents, which follows from the composition's parts. The futures borrow
 /// the handle: several tasks may open streams on the same handle at once.
-/// A stream comes with [`NoSendOptions`]: its parameters and destination
-/// are set before it is written to, unless they have defaults.
+/// A stream writer comes with the default parameters, to any active link path;
+/// the application changes them on the writer.
 pub trait OpenStreams<I> {
     /// The capability of a stream's sending part through the shared
     /// connection, which its writer holds.
-    type SendCapability;
+    type SendCapability: StreamWrite;
     /// The capability of a stream's receiving part through the shared
     /// connection, which its reader holds.
     type ReceiveCapability;
@@ -240,10 +237,7 @@ pub trait OpenStreams<I> {
     #[allow(clippy::type_complexity)]
     type OpenBi<'a>: Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendCapability, NoSendOptions>,
-                    StreamReader<Self::ReceiveCapability>,
-                ),
+                (StreamWriter<Self::SendCapability>, Self::ReceiveCapability),
                 LayerEndedError<Self::CloseCause>,
             >,
         > + 'a
@@ -251,10 +245,7 @@ pub trait OpenStreams<I> {
         Self: 'a;
     /// The future of [`open_uni`](Self::open_uni).
     type OpenUni<'a>: Future<
-            Output = Result<
-                StreamWriter<Self::SendCapability, NoSendOptions>,
-                LayerEndedError<Self::CloseCause>,
-            >,
+            Output = Result<StreamWriter<Self::SendCapability>, LayerEndedError<Self::CloseCause>>,
         > + 'a
     where
         Self: 'a;
@@ -287,10 +278,7 @@ pub trait OpenStreams<I> {
     fn try_open_bi(
         &self,
     ) -> Result<
-        (
-            StreamWriter<Self::SendCapability, NoSendOptions>,
-            StreamReader<Self::ReceiveCapability>,
-        ),
+        (StreamWriter<Self::SendCapability>, Self::ReceiveCapability),
         TryOpenStreamError<Self::CloseCause>,
     >;
 
@@ -302,10 +290,7 @@ pub trait OpenStreams<I> {
     /// As [`try_open_bi`](Self::try_open_bi).
     fn try_open_uni(
         &self,
-    ) -> Result<
-        StreamWriter<Self::SendCapability, NoSendOptions>,
-        TryOpenStreamError<Self::CloseCause>,
-    >;
+    ) -> Result<StreamWriter<Self::SendCapability>, TryOpenStreamError<Self::CloseCause>>;
 }
 
 /// Accepting the streams the peer opens on a layer through the shared
@@ -321,7 +306,7 @@ pub trait OpenStreams<I> {
 pub trait AcceptStreams<I> {
     /// The capability of a stream's sending part through the shared
     /// connection, which its writer holds.
-    type SendCapability;
+    type SendCapability: StreamWrite;
     /// The capability of a stream's receiving part through the shared
     /// connection, which its reader holds.
     type ReceiveCapability;
@@ -331,22 +316,15 @@ pub trait AcceptStreams<I> {
     #[allow(clippy::type_complexity)]
     type AcceptBi<'a>: Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendCapability, NoSendOptions>,
-                    StreamReader<Self::ReceiveCapability>,
-                ),
+                (StreamWriter<Self::SendCapability>, Self::ReceiveCapability),
                 LayerEndedError<Self::CloseCause>,
             >,
         > + 'a
     where
         Self: 'a;
     /// The future of [`accept_uni`](Self::accept_uni).
-    type AcceptUni<'a>: Future<
-            Output = Result<
-                StreamReader<Self::ReceiveCapability>,
-                LayerEndedError<Self::CloseCause>,
-            >,
-        > + 'a
+    type AcceptUni<'a>: Future<Output = Result<Self::ReceiveCapability, LayerEndedError<Self::CloseCause>>>
+        + 'a
     where
         Self: 'a;
 
@@ -390,19 +368,13 @@ pub trait OpenStreamsOwned<I>: OpenStreams<I> {
     #[allow(clippy::type_complexity)]
     type OpenBiOwned: Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendCapability, NoSendOptions>,
-                    StreamReader<Self::ReceiveCapability>,
-                ),
+                (StreamWriter<Self::SendCapability>, Self::ReceiveCapability),
                 LayerEndedError<Self::CloseCause>,
             >,
         > + 'static;
     /// The future of [`open_uni_owned`](Self::open_uni_owned).
     type OpenUniOwned: Future<
-            Output = Result<
-                StreamWriter<Self::SendCapability, NoSendOptions>,
-                LayerEndedError<Self::CloseCause>,
-            >,
+            Output = Result<StreamWriter<Self::SendCapability>, LayerEndedError<Self::CloseCause>>,
         > + 'static;
 
     /// As [`OpenStreams::open_bi`], with a future of its own.
@@ -420,18 +392,12 @@ where
 {
     type OpenBiOwned = impl Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendCapability, NoSendOptions>,
-                    StreamReader<Self::ReceiveCapability>,
-                ),
+                (StreamWriter<Self::SendCapability>, Self::ReceiveCapability),
                 LayerEndedError<Self::CloseCause>,
             >,
         > + 'static;
     type OpenUniOwned = impl Future<
-            Output = Result<
-                StreamWriter<Self::SendCapability, NoSendOptions>,
-                LayerEndedError<Self::CloseCause>,
-            >,
+            Output = Result<StreamWriter<Self::SendCapability>, LayerEndedError<Self::CloseCause>>,
         > + 'static;
 
     fn open_bi_owned(&self) -> Self::OpenBiOwned {
@@ -452,20 +418,13 @@ pub trait AcceptStreamsOwned<I>: AcceptStreams<I> {
     #[allow(clippy::type_complexity)]
     type AcceptBiOwned: Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendCapability, NoSendOptions>,
-                    StreamReader<Self::ReceiveCapability>,
-                ),
+                (StreamWriter<Self::SendCapability>, Self::ReceiveCapability),
                 LayerEndedError<Self::CloseCause>,
             >,
         > + 'static;
     /// The future of [`accept_uni_owned`](Self::accept_uni_owned).
-    type AcceptUniOwned: Future<
-            Output = Result<
-                StreamReader<Self::ReceiveCapability>,
-                LayerEndedError<Self::CloseCause>,
-            >,
-        > + 'static;
+    type AcceptUniOwned: Future<Output = Result<Self::ReceiveCapability, LayerEndedError<Self::CloseCause>>>
+        + 'static;
 
     /// As [`AcceptStreams::accept_bi`], with a future of its own.
     fn accept_bi_owned(&self) -> Self::AcceptBiOwned;
@@ -482,19 +441,12 @@ where
 {
     type AcceptBiOwned = impl Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendCapability, NoSendOptions>,
-                    StreamReader<Self::ReceiveCapability>,
-                ),
+                (StreamWriter<Self::SendCapability>, Self::ReceiveCapability),
                 LayerEndedError<Self::CloseCause>,
             >,
         > + 'static;
-    type AcceptUniOwned = impl Future<
-            Output = Result<
-                StreamReader<Self::ReceiveCapability>,
-                LayerEndedError<Self::CloseCause>,
-            >,
-        > + 'static;
+    type AcceptUniOwned = impl Future<Output = Result<Self::ReceiveCapability, LayerEndedError<Self::CloseCause>>>
+        + 'static;
 
     fn accept_bi_owned(&self) -> Self::AcceptBiOwned {
         let handle = self.clone();
@@ -518,11 +470,11 @@ where
 /// `I` is where the stream intents are in the composition's sum of
 /// intents, which follows from the composition's parts. The futures borrow
 /// the handle: several tasks may open streams on the same handle at once.
-/// A stream comes with [`NoSendOptions`]: its parameters and destination
-/// are set before it is written to, unless they have defaults.
+/// A stream writer comes with the default parameters, to any active link path;
+/// the application changes them on the writer.
 pub trait OpenDetachedStreams<I> {
     /// This side's share of a stream's sending part, which its writer holds.
-    type SendShare;
+    type SendShare: StreamWrite;
     /// This side's share of a stream's receiving part, which its reader
     /// holds.
     type ReceiveShare;
@@ -532,10 +484,7 @@ pub trait OpenDetachedStreams<I> {
     #[allow(clippy::type_complexity)]
     type OpenBiDetached<'a>: Future<
         Output = Result<
-            (
-                StreamWriter<Self::SendShare, NoSendOptions>,
-                StreamReader<Self::ReceiveShare>,
-            ),
+            (StreamWriter<Self::SendShare>, Self::ReceiveShare),
             LayerEndedError<Self::CloseCause>,
         >,
     >
@@ -543,10 +492,7 @@ pub trait OpenDetachedStreams<I> {
         Self: 'a;
     /// The future of [`open_uni_detached`](Self::open_uni_detached).
     type OpenUniDetached<'a>: Future<
-        Output = Result<
-            StreamWriter<Self::SendShare, NoSendOptions>,
-            LayerEndedError<Self::CloseCause>,
-        >,
+        Output = Result<StreamWriter<Self::SendShare>, LayerEndedError<Self::CloseCause>>,
     >
     where
         Self: 'a;
@@ -579,10 +525,7 @@ pub trait OpenDetachedStreams<I> {
     fn try_open_bi_detached(
         &self,
     ) -> Result<
-        (
-            StreamWriter<Self::SendShare, NoSendOptions>,
-            StreamReader<Self::ReceiveShare>,
-        ),
+        (StreamWriter<Self::SendShare>, Self::ReceiveShare),
         TryOpenStreamError<Self::CloseCause>,
     >;
 
@@ -594,7 +537,7 @@ pub trait OpenDetachedStreams<I> {
     /// As [`try_open_bi_detached`](Self::try_open_bi_detached).
     fn try_open_uni_detached(
         &self,
-    ) -> Result<StreamWriter<Self::SendShare, NoSendOptions>, TryOpenStreamError<Self::CloseCause>>;
+    ) -> Result<StreamWriter<Self::SendShare>, TryOpenStreamError<Self::CloseCause>>;
 }
 
 /// Accepting the streams the peer opens on a layer with independent shares
@@ -610,7 +553,7 @@ pub trait OpenDetachedStreams<I> {
 /// a wait dropped leaves nothing behind.
 pub trait AcceptDetachedStreams<I> {
     /// This side's share of a stream's sending part, which its writer holds.
-    type SendShare;
+    type SendShare: StreamWrite;
     /// This side's share of a stream's receiving part, which its reader
     /// holds.
     type ReceiveShare;
@@ -620,10 +563,7 @@ pub trait AcceptDetachedStreams<I> {
     #[allow(clippy::type_complexity)]
     type AcceptBiDetached<'a>: Future<
         Output = Result<
-            (
-                StreamWriter<Self::SendShare, NoSendOptions>,
-                StreamReader<Self::ReceiveShare>,
-            ),
+            (StreamWriter<Self::SendShare>, Self::ReceiveShare),
             LayerEndedError<Self::CloseCause>,
         >,
     >
@@ -631,7 +571,7 @@ pub trait AcceptDetachedStreams<I> {
         Self: 'a;
     /// The future of [`accept_uni_detached`](Self::accept_uni_detached).
     type AcceptUniDetached<'a>: Future<
-        Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<Self::CloseCause>>,
+        Output = Result<Self::ReceiveShare, LayerEndedError<Self::CloseCause>>,
     >
     where
         Self: 'a;
@@ -659,20 +599,13 @@ pub trait OpenDetachedStreamsOwned<I>: OpenDetachedStreams<I> {
     #[allow(clippy::type_complexity)]
     type OpenBiDetachedOwned: Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendShare, NoSendOptions>,
-                    StreamReader<Self::ReceiveShare>,
-                ),
+                (StreamWriter<Self::SendShare>, Self::ReceiveShare),
                 LayerEndedError<Self::CloseCause>,
             >,
         > + 'static;
     /// The future of [`open_uni_detached_owned`](Self::open_uni_detached_owned).
-    type OpenUniDetachedOwned: Future<
-            Output = Result<
-                StreamWriter<Self::SendShare, NoSendOptions>,
-                LayerEndedError<Self::CloseCause>,
-            >,
-        > + 'static;
+    type OpenUniDetachedOwned: Future<Output = Result<StreamWriter<Self::SendShare>, LayerEndedError<Self::CloseCause>>>
+        + 'static;
 
     /// As [`OpenDetachedStreams::open_bi_detached`], with a future of its own.
     fn open_bi_detached_owned(&self) -> Self::OpenBiDetachedOwned;
@@ -689,19 +622,12 @@ where
 {
     type OpenBiDetachedOwned = impl Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendShare, NoSendOptions>,
-                    StreamReader<Self::ReceiveShare>,
-                ),
+                (StreamWriter<Self::SendShare>, Self::ReceiveShare),
                 LayerEndedError<Self::CloseCause>,
             >,
         > + 'static;
-    type OpenUniDetachedOwned = impl Future<
-            Output = Result<
-                StreamWriter<Self::SendShare, NoSendOptions>,
-                LayerEndedError<Self::CloseCause>,
-            >,
-        > + 'static;
+    type OpenUniDetachedOwned = impl Future<Output = Result<StreamWriter<Self::SendShare>, LayerEndedError<Self::CloseCause>>>
+        + 'static;
 
     fn open_bi_detached_owned(&self) -> Self::OpenBiDetachedOwned {
         let handle = self.clone();
@@ -722,15 +648,12 @@ pub trait AcceptDetachedStreamsOwned<I>: AcceptDetachedStreams<I> {
     #[allow(clippy::type_complexity)]
     type AcceptBiDetachedOwned: Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendShare, NoSendOptions>,
-                    StreamReader<Self::ReceiveShare>,
-                ),
+                (StreamWriter<Self::SendShare>, Self::ReceiveShare),
                 LayerEndedError<Self::CloseCause>,
             >,
         > + 'static;
     /// The future of [`accept_uni_detached_owned`](Self::accept_uni_detached_owned).
-    type AcceptUniDetachedOwned: Future<Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<Self::CloseCause>>>
+    type AcceptUniDetachedOwned: Future<Output = Result<Self::ReceiveShare, LayerEndedError<Self::CloseCause>>>
         + 'static;
 
     /// As [`AcceptDetachedStreams::accept_bi_detached`], with a future of its own.
@@ -748,14 +671,11 @@ where
 {
     type AcceptBiDetachedOwned = impl Future<
             Output = Result<
-                (
-                    StreamWriter<Self::SendShare, NoSendOptions>,
-                    StreamReader<Self::ReceiveShare>,
-                ),
+                (StreamWriter<Self::SendShare>, Self::ReceiveShare),
                 LayerEndedError<Self::CloseCause>,
             >,
         > + 'static;
-    type AcceptUniDetachedOwned = impl Future<Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<Self::CloseCause>>>
+    type AcceptUniDetachedOwned = impl Future<Output = Result<Self::ReceiveShare, LayerEndedError<Self::CloseCause>>>
         + 'static;
 
     fn accept_bi_detached_owned(&self) -> Self::AcceptBiDetachedOwned {
