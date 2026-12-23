@@ -4,7 +4,7 @@
 
 use super::wait::{WaitSlot, Waiter, Waiters};
 use alloc::collections::BTreeMap;
-use core::marker::PhantomData;
+use core::{marker::PhantomData, task::Waker};
 
 use nitori_driver::{
     component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
@@ -168,13 +168,12 @@ impl PathHandleStates {
         }
     }
 
-    pub(super) fn cancel_wait(&mut self, path: Option<PathId>, slot: WaitSlot) {
-        if let Some(path) = path {
-            if let Some(record) = self.paths.get_mut(&path) {
-                record.waiters.cancel(slot);
-            }
-        } else {
-            self.openers.cancel(slot);
+    /// Withdraw the wait in `slot`, and give the waker that still waited.
+    #[must_use = "the waker is dropped once the connection is let go"]
+    pub(super) fn cancel_wait(&mut self, path: Option<PathId>, slot: WaitSlot) -> Option<Waker> {
+        match path {
+            Some(path) => self.paths.get_mut(&path)?.waiters.cancel(slot),
+            None => self.openers.cancel(slot),
         }
     }
 
@@ -711,7 +710,9 @@ mod tests {
         let task = Arc::new(Waiting::default());
         let waker = Waker::from(Arc::clone(&task));
         let mut slot = None;
-        states.keep_opener(Waiter::new(&mut slot, &waker));
+        let mut given_up = None;
+        states.keep_opener(Waiter::new(&mut slot, &waker, &mut given_up));
+        assert!(given_up.is_none(), "nothing waited in the slot before");
         assert!(local.mark_written(0));
         assert!(
             LocalConnectionIdStrategy::<(), Duration, ()>::on_retired_by_peer(

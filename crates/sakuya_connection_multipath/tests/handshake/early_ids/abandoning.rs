@@ -195,3 +195,73 @@ fn cancelling_path_waits_does_not_cancel_validation_or_other_waits() {
         Poll::Ready(Err(PathValidationError::PathAbandoned))
     ));
 }
+
+thread_local! {
+    /// The connection an [`EntersOnDrop`] enters, and whether each found it
+    /// free.
+    static ENTERED: RefCell<Option<Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>> =
+        const { RefCell::new(None) };
+    static FOUND_FREE: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A task whose last waker enters the connection as it is dropped.
+struct EntersOnDrop;
+
+#[expect(
+    clippy::manual_noop_waker,
+    reason = "the no-op waker keeps nothing whose drop could be seen"
+)]
+impl std::task::Wake for EntersOnDrop {
+    fn wake(self: std::sync::Arc<Self>) {}
+}
+
+impl Drop for EntersOnDrop {
+    fn drop(&mut self) {
+        let free = ENTERED.with_borrow(|connection| {
+            connection
+                .as_ref()
+                .is_some_and(|connection| connection.try_borrow_mut().is_ok())
+        });
+        FOUND_FREE.with_borrow_mut(|found| found.push(free));
+    }
+}
+
+/// Polls `wait` once with a waker whose last copy the connection keeps.
+fn wait_entering(wait: core::pin::Pin<&mut impl Future>) {
+    let waker = core::task::Waker::from(std::sync::Arc::new(EntersOnDrop));
+    assert!(
+        wait.poll(&mut core::task::Context::from_waker(&waker))
+            .is_pending()
+    );
+}
+
+/// The connection is let go before a waker is dropped that a wait on a path,
+/// or one to open a path, replaces as it is polled by another task, or
+/// withdraws as it is dropped.
+#[test]
+fn a_path_wait_drops_its_wakers_once_the_connection_is_let_go() {
+    let links = TwoLinks::prepared();
+    let path = opened(&links);
+    ENTERED.set(Some(Rc::clone(&links.client)));
+    let found = || FOUND_FREE.take();
+
+    let mut stopped = Box::pin(path.sending_stopped());
+    wait_entering(stopped.as_mut());
+    assert_eq!(found(), []);
+    wait_entering(stopped.as_mut());
+    assert_eq!(found(), [true], "the waker of the poll before");
+    drop(stopped);
+    assert_eq!(found(), [true], "the waker of a wait given up");
+
+    // the peer gave no ID for a path after path one
+    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let mut opening = Box::pin(handle.open_path(TestLink(link())));
+    wait_entering(opening.as_mut());
+    assert_eq!(found(), []);
+    wait_entering(opening.as_mut());
+    assert_eq!(found(), [true], "the waker of the open's poll before");
+    drop(opening);
+    assert_eq!(found(), [true], "the waker of an open given up");
+
+    ENTERED.set(None);
+}

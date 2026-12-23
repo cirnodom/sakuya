@@ -1,10 +1,14 @@
 //! A registration belongs to one future, even when several futures share
 //! a task. A wake takes its waker, leaving its slot until that future is
 //! dropped, finishes, or polls again.
+//!
+//! A waker that was not woken and that its future replaces or withdraws is
+//! handed out of the loan of the connection before it is dropped.
 
 use alloc::vec::Vec;
 use core::{
     future::poll_fn,
+    mem,
     task::{Poll, Waker},
 };
 
@@ -27,23 +31,42 @@ enum Slot {
     Waiting(Waker),
 }
 
+impl Slot {
+    fn into_waker(self) -> Option<Waker> {
+        match self {
+            Self::Waiting(waker) => Some(waker),
+            Self::Vacant | Self::Notified => None,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Waiters(Vec<Slot>);
 
 pub(super) struct Waiter<'a> {
     slot: &'a mut Option<WaitSlot>,
     waker: &'a Waker,
+    /// The waker this poll replaces or withdraws.
+    given_up: &'a mut Option<Waker>,
 }
 
 impl<'a> Waiter<'a> {
-    pub(super) fn new(slot: &'a mut Option<WaitSlot>, waker: &'a Waker) -> Self {
-        Self { slot, waker }
+    pub(super) fn new(
+        slot: &'a mut Option<WaitSlot>,
+        waker: &'a Waker,
+        given_up: &'a mut Option<Waker>,
+    ) -> Self {
+        Self {
+            slot,
+            waker,
+            given_up,
+        }
     }
 
     /// Release a completed wait in the poll's own loan of the connection.
     pub(super) fn finish(self, states: &mut super::PathHandleStates, path: Option<PathId>) {
         if let Some(slot) = self.slot.take() {
-            states.cancel_wait(path, slot);
+            *self.given_up = states.cancel_wait(path, slot);
         }
     }
 }
@@ -57,16 +80,20 @@ impl Waiters {
             self.0.push(Slot::Vacant);
             WaitSlot(self.0.len() - 1)
         });
-        self.0[index] = Slot::Waiting(waiter.waker.clone());
+        let waiting = Slot::Waiting(waiter.waker.clone());
+        *waiter.given_up = mem::replace(&mut self.0[index], waiting).into_waker();
     }
 
-    pub(super) fn cancel(&mut self, WaitSlot(index): WaitSlot) {
+    /// Release the slot, and give the waker that still waited in it.
+    #[must_use = "the waker is dropped once the connection is let go"]
+    pub(super) fn cancel(&mut self, WaitSlot(index): WaitSlot) -> Option<Waker> {
         // Only the owning future releases this slot. Neither a wake nor
         // the cancellation of another wait moves it.
-        self.0[index] = Slot::Vacant;
+        let given_up = mem::replace(&mut self.0[index], Slot::Vacant).into_waker();
         while matches!(self.0.last(), Some(Slot::Vacant)) {
             self.0.pop();
         }
+        given_up
     }
 
     pub(super) fn wake(&mut self) {
@@ -112,15 +139,25 @@ where
     let mut registration = Registration {
         slot: None,
         cancel: |slot| {
-            handle.lend_connection_with::<PathWaitNeeds<
-                <S::Composition as ConnectionComposition>::Choices,
-                <S::Composition as ConnectionComposition>::Protocol,
-            >, (), _>(list![MULTIPATH_AUTH, ()], (), |loan| {
-                if let ConnectionLoan::Live(list_pat![states, _]) = loan {
-                    states.cancel_wait(path, slot);
-                }
-            });
+            let given_up =
+                handle.lend_connection_with::<PathWaitNeeds<
+                    <S::Composition as ConnectionComposition>::Choices,
+                    <S::Composition as ConnectionComposition>::Protocol,
+                >, (), _>(list![MULTIPATH_AUTH, ()], (), |loan| match loan {
+                    ConnectionLoan::Live(list_pat![states, _]) => states.cancel_wait(path, slot),
+                    ConnectionLoan::Ended(_) => None,
+                });
+            drop(given_up);
         },
     };
-    poll_fn(|cx| poll(Waiter::new(&mut registration.slot, cx.waker()))).await
+    poll_fn(|cx| {
+        // Dropped after the poll's loan of the connection.
+        let mut given_up = None;
+        poll(Waiter::new(
+            &mut registration.slot,
+            cx.waker(),
+            &mut given_up,
+        ))
+    })
+    .await
 }
