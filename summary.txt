@@ -1,0 +1,8 @@
+toolchain rc=0 secs=1
+check rc=0 secs=1723
+check passed= failed=
+test rc=0 secs=2072
+test passed=1529 failed=0
+clippy rc=0 secs=1690
+clippy passed= failed=
+DONE

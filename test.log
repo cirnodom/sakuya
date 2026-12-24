@@ -1,0 +1,1843 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling heck v0.5.0
+   Compiling bytes v1.12.1
+   Compiling syn v2.0.119
+   Compiling slab v0.4.12
+   Compiling futures-task v0.3.34
+   Compiling pin-project-lite v0.2.17
+   Compiling futures-core v0.3.34
+   Compiling futures-util v0.3.34
+   Compiling nitori_hetero v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling subtle v2.6.1
+   Compiling either v1.17.0
+   Compiling smallvec v1.16.4
+   Compiling zeroize v1.9.1
+   Compiling rustls-pki-types v1.15.1
+   Compiling libc v0.2.191
+   Compiling hashbrown v0.17.1
+   Compiling time-core v0.1.9
+   Compiling num-conv v0.2.2
+   Compiling snafu-derive v0.9.2 (https://github.com/opengensokyonet/snafu?rev=03cb8d2e52a3b0b33a39cc3d4ce8a7075fa4ab58#03cb8d2e)
+   Compiling nitori_call_macros v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling snafu v0.9.2 (https://github.com/opengensokyonet/snafu?rev=03cb8d2e52a3b0b33a39cc3d4ce8a7075fa4ab58#03cb8d2e)
+   Compiling nitori_call v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling nitori_bytes v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling nitori_crypto v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling nitori_id v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling powerfmt v0.2.1
+   Compiling deranged v0.5.9
+   Compiling untrusted v0.9.0
+   Compiling rustls-webpki v0.103.16
+   Compiling time v0.3.55
+   Compiling nitori_io v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling sakuya_link v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_link)
+   Compiling nitori_driver_macros v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling nitori_codec v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling sakuya_var_int v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_var_int)
+   Compiling sakuya_wire v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire)
+   Compiling sakuya_wire_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire_v1)
+   Compiling sakuya_stream_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_stream_v1)
+   Compiling sakuya_wire_reset_stream_at v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire_reset_stream_at)
+   Compiling nitori_clock v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling nitori_sync v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling kasen_handshake v0.0.0 (https://github.com/opengensokyonet/kasen?rev=3e848a61d1e33f74e71ac0a002d2bbcc2ac7782e#3e848a61)
+   Compiling nitori_driver v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling sakuya_stream_reset_stream_at v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_stream_reset_stream_at)
+   Compiling nitori_buffer v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling jobserver v0.1.35
+   Compiling sakuya_receive_buffer_paged v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_receive_buffer_paged)
+   Compiling sakuya_stream_sets v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_stream_sets)
+   Compiling nitori_driver_timer v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling sakuya_packet_protection_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_packet_protection_v1)
+   Compiling sakuya_stream_receive_buffer_fragmented v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_stream_receive_buffer_fragmented)
+   Compiling sakuya_recovery_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_recovery_v1)
+   Compiling sakuya_datagram_routing_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_datagram_routing_v1)
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling sakuya_connection v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection)
+   Compiling cc v1.10.0
+   Compiling cmake v0.1.58
+   Compiling pkg-config v0.3.34
+   Compiling fs_extra v1.3.0
+   Compiling dunce v1.0.5
+   Compiling aws-lc-sys v0.47.0
+   Compiling aws-lc-rs v1.19.0
+   Compiling nitori_crypto_aws_lc v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+   Compiling sakuya_wire_datagram v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire_datagram)
+   Compiling sakuya_v1_test_compositions v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_v1_test_compositions)
+   Compiling sakuya_v1_test_client v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_v1_test_compositions/client)
+   Compiling sakuya_connection_handshake v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_handshake)
+   Compiling sakuya_v1_test_server v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_v1_test_compositions/server)
+   Compiling sakuya_connection_datagram v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_datagram)
+   Compiling sakuya_connection_defaults v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_defaults)
+   Compiling sakuya_connection_reset_stream_at v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_reset_stream_at)
+   Compiling sakuya_test_support v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_test_support)
+    Finished `test` profile [unoptimized] target(s) in 34m 20s
+     Running unittests src/lib.rs (target/debug/build/sakuya_connection/2670d66e2fff1b8b/out/sakuya_connection-2670d66e2fff1b8b)
+
+running 692 tests
+test connection_id::datagram::tests::a_connection_id_dropped_unused_leaves_no_trace ... ok
+test connection_id::datagram::tests::the_strategy_is_free_between_the_choice_and_the_use ... ok
+test connection_id::datagram::tests::chooses_the_first_offered_that_fits ... ok
+test connection_id::datagram::tests::a_used_connection_id_is_bound_and_registered ... ok
+test connection_id::local::tests::a_disabled_strategy_issues_no_ids ... ok
+test connection_id::local::tests::a_lost_frame_waits_again_until_acknowledged_or_retired ... ok
+test connection_id::local::tests::a_generation_failure_leaves_disclosure_and_retirement_work_intact ... ok
+test connection_id::local::tests::a_rejected_0rtt_keeps_what_the_peer_acknowledged ... ok
+test connection_id::local::tests::a_rejected_0rtt_withdraws_the_last_ones_beyond_the_new_limit ... ok
+test connection_id::local::tests::a_peer_that_keeps_retiring_waits_once_twelve_are_registered ... ok
+test connection_id::local::tests::a_retired_one_is_replaced_and_deregistered_after_three_probe_timeouts ... ok
+test connection_id::local::tests::a_zero_length_connection_issues_nothing_and_takes_no_retirement ... ok
+test connection_id::local::tests::an_additional_path_issues_from_zero_and_has_no_handshake_id ... ok
+test connection_id::local::tests::domain_pending_disclosure_lifecycle_works_without_frame_encoding ... ok
+test connection_id::local::tests::it_issues_up_to_the_smaller_limit_once_confirmed ... ok
+test connection_id::local::tests::pending_new_connection_id_rejects_retire_prior_to_above_sequence ... ok
+test connection_id::local::tests::retiring_what_was_issued_but_not_sent_is_a_violation ... ok
+test connection_id::local::tests::retiring_what_was_never_sent_or_its_own_destination_is_a_violation ... ok
+test connection_id::local::tests::the_connection_id_of_the_preferred_address_is_numbered_1_and_counts_as_issued ... ok
+test connection_id::local::tests::the_events_report_whether_the_queries_changed ... ok
+test connection_id::local::tests::the_frame_carries_the_issued_values_and_retire_prior_to_zero ... ok
+test connection_id::reset_token::tests::each_registration_is_revoked_on_its_own ... ok
+test connection_id::reset_token::tests::registers_for_its_peer_until_the_registration_is_dropped ... ok
+test connection_id::sequence_map::tests::a_changed_reset_token_is_a_violation ... ok
+test connection_id::sequence_map::tests::a_connection_id_used_on_another_link_path_is_never_offered ... ok
+test connection_id::sequence_map::tests::a_connection_id_below_retire_prior_to_is_retired_at_once ... ok
+test connection_id::sequence_map::tests::a_connection_id_with_another_sequence_number_is_a_violation ... ok
+test connection_id::sequence_map::tests::a_handshake_connection_id_without_a_token_registers_nothing ... ok
+test connection_id::sequence_map::tests::a_new_handshake_connection_id_replaces_the_one_numbered_0 ... ok
+test connection_id::sequence_map::tests::a_repeated_frame_is_accepted_and_adds_nothing ... ok
+test connection_id::sequence_map::tests::a_reset_token_for_two_connection_ids_is_a_violation ... ok
+test connection_id::sequence_map::tests::a_reused_sequence_number_is_a_violation ... ok
+test connection_id::sequence_map::tests::a_smaller_retire_prior_to_has_no_effect ... ok
+test connection_id::sequence_map::tests::a_token_is_registered_on_first_use_on_each_link_path ... ok
+test connection_id::sequence_map::tests::a_zero_length_connection_id_serves_every_link_path_and_is_never_retired ... ok
+test connection_id::sequence_map::tests::an_ended_link_path_keeps_a_connection_id_another_one_uses ... ok
+test connection_id::sequence_map::tests::an_ended_link_path_retires_what_only_it_used ... ok
+test connection_id::sequence_map::tests::it_has_no_deadline ... ok
+test connection_id::sequence_map::tests::domain_pending_retirement_lifecycle_and_generic_supply_work ... ok
+test connection_id::sequence_map::tests::link_ids_identify_link_paths ... ok
+test connection_id::sequence_map::tests::more_active_connection_ids_than_the_limit_is_a_violation ... ok
+test connection_id::sequence_map::tests::more_unacknowledged_retirements_than_tracked_is_a_violation ... ok
+test connection_id::sequence_map::tests::nothing_is_offered_before_the_handshake_connection_id ... ok
+test connection_id::sequence_map::tests::offers_bound_connection_ids_then_unused_ones ... ok
+test connection_id::sequence_map::tests::retire_prior_to_retires_before_adding ... ok
+test connection_id::sequence_map::tests::retirements_count_until_acknowledged_and_lost_frames_wait_again ... ok
+test connection_id::sequence_map::tests::the_handshake_token_learned_later_is_registered_on_the_next_use ... ok
+test connection_id::sequence_map::tests::the_events_report_whether_the_queries_changed ... ok
+test dispatch::tests::an_ack_alone_is_neither_ack_eliciting_nor_probing ... ok
+test feedback::driver::tests::a_loss_leaves_the_summary_for_late_delivery_to_the_same_part ... ok
+test feedback::tests::a_summary_goes_into_its_part_past_an_empty_part ... ok
+test dispatch::tests::padding_and_path_challenge_make_a_probing_packet ... ok
+test feedback::tests::a_summary_goes_into_its_place_in_the_first_part ... ok
+test protocol::tests::folds_up_to_eight_parts_left_to_right ... ok
+test send_strategy::ranked::tests::a_bulk_stream_still_waits_for_the_window_when_the_opener_writes_nothing ... ok
+test send_strategy::ranked::tests::a_client_initial_needs_room_for_the_whole_expanded_datagram ... ok
+test send_strategy::ranked::tests::a_bulk_stream_waits_for_a_full_datagram_of_window ... ok
+test send_strategy::ranked::tests::a_close_packet_sealed_before_the_closing_role_waits_for_it ... ok
+test send_strategy::ranked::tests::a_confirmed_handshake_stops_initial_and_handshake_content ... ok
+test send_strategy::ranked::tests::a_closing_link_path_resends_once_sealed_and_for_powers_of_two_of_datagrams ... ok
+test send_strategy::ranked::tests::a_close_packet_with_fewer_datagrams_than_at_the_last_resend_goes_as_one_just_sealed ... ok
+test send_strategy::ranked::tests::a_path_mtu_probe_goes_while_the_link_path_does_not_carry_1200_bytes ... ok
+test send_strategy::ranked::tests::a_draining_link_path_resends_nothing ... ok
+test send_strategy::ranked::tests::a_path_mtu_probe_and_a_stream_held_back_by_pacing_wait_each_for_their_own_release ... ok
+test send_strategy::ranked::tests::a_path_mtu_probe_waits_until_its_whole_size_fits_the_window ... ok
+test send_strategy::ranked::tests::a_path_mtu_probe_leads_a_datagram_and_nothing_follows_it ... ok
+test send_strategy::ranked::tests::a_piggybacked_ack_does_not_open_a_datagram_for_a_waiting_stream ... ok
+test send_strategy::ranked::tests::a_planner_holds_nothing_to_end ... ok
+test send_strategy::ranked::tests::a_ready_length_set_before_the_intent_is_taken_in_replaces_the_published_one ... ok
+test send_strategy::ranked::tests::a_ready_length_set_through_a_cell_ticket_is_read_by_the_next_plan_without_a_wake ... ok
+test send_strategy::ranked::tests::a_ready_length_set_through_the_publisher_marks_no_planner_and_is_taken_in ... ok
+test send_strategy::ranked::tests::a_stream_one_byte_beyond_the_window_left_waits_until_it_fits ... ok
+test send_strategy::ranked::tests::a_stream_whose_data_fits_the_window_left_goes_in_it ... ok
+test send_strategy::ranked::tests::acknowledgments_go_in_increasing_levels_and_lower_levels_yield ... ok
+test send_strategy::ranked::tests::an_acknowledgment_goes_while_path_validation_waits_for_the_window ... ok
+test send_strategy::ranked::tests::an_acknowledgment_that_rides_along_makes_nothing_yield ... ok
+test send_strategy::ranked::tests::an_acknowledgment_that_rides_along_opens_no_packet ... ok
+test send_strategy::ranked::tests::an_intent_that_stays_after_writing_is_planned_again ... ok
+test send_strategy::ranked::tests::carrying::a_link_path_that_turns_to_standby_lets_the_other_standby_one_carry ... ok
+test send_strategy::ranked::tests::carrying::a_regular_link_path_that_begins_takes_the_content_from_a_standby_one ... ok
+test send_strategy::ranked::tests::an_item_dropped_without_being_supplied_leaves_the_plan_going_on ... ok
+test send_strategy::ranked::tests::carrying::a_link_path_that_begins_counts_as_regular_until_its_planner_tells_it_is_on_standby ... ok
+test send_strategy::ranked::tests::carrying::a_regular_link_path_with_no_window_left_does_not_let_the_standby_one_carry ... ok
+test send_strategy::ranked::tests::carrying::a_single_link_path_carries_whatever_its_preference_and_its_stall ... ok
+test send_strategy::ranked::tests::carrying::a_standby_link_path_carries_once_the_regular_one_ends ... ok
+test send_strategy::ranked::tests::carrying::a_stalled_regular_link_path_hands_the_content_to_the_standby_one_until_it_recovers ... ok
+test send_strategy::ranked::tests::carrying::a_standby_link_path_carries_once_the_regular_one_leaves_the_active_role ... ok
+test send_strategy::ranked::tests::carrying::a_standby_link_path_that_waits_is_not_woken_by_new_content ... ok
+test send_strategy::ranked::tests::carrying::content_for_any_active_link_path_goes_to_the_regular_link_path_and_not_to_the_standby_one ... ok
+test send_strategy::ranked::tests::carrying::stalled_link_paths_that_are_all_stalled_all_carry ... ok
+test send_strategy::ranked::tests::carrying::link_paths_that_are_all_regular_or_all_on_standby_all_carry ... ok
+test send_strategy::ranked::tests::closing_ends_waiting_intents_and_later_ones_with_the_reason ... ok
+test send_strategy::ranked::tests::congestion_window::link_paths_that_are_not_active_do_not_count ... ok
+test send_strategy::ranked::tests::carrying::the_room_and_what_is_too_large_follow_the_link_paths_that_carry ... ok
+test send_strategy::ranked::tests::congestion_window::no_active_link_path_gives_no_answer ... ok
+test send_strategy::ranked::tests::congestion_window::active_link_paths_on_standby_or_stalled_count_though_they_do_not_carry ... ok
+test send_strategy::ranked::tests::congestion_window::the_sum_saturates ... ok
+test send_strategy::ranked::tests::congestion_window::the_window_of_one_active_link_path_is_the_answer ... ok
+test send_strategy::ranked::tests::congestion_window::the_windows_of_two_active_link_paths_are_added ... ok
+test send_strategy::ranked::tests::content_of_a_packet_the_link_path_cannot_send_holds_no_place ... ok
+test send_strategy::ranked::tests::content_that_does_not_fit_holds_its_place_until_the_window_opens ... ok
+test send_strategy::ranked::tests::datagram_room::candidate_and_settling_link_paths_do_not_count ... ok
+test send_strategy::ranked::tests::datagram_room::no_active_link_path_has_no_room ... ok
+test send_strategy::ranked::tests::datagram_room::the_largest_active_link_path_answers ... ok
+test send_strategy::ranked::tests::frame_source_identity_keeps_the_intent_position_and_key ... ok
+test send_strategy::ranked::tests::intake::a_publish_after_a_plan_that_was_not_filled_wakes_the_call ... ok
+test send_strategy::ranked::tests::intake::a_publish_after_the_planner_waits_wakes_it ... ok
+test send_strategy::ranked::tests::intake::a_publish_while_the_planner_plans_keeps_it_from_waiting ... ok
+test send_strategy::ranked::tests::intake::a_publish_from_another_thread_wakes_the_waiting_planner ... ok
+test send_strategy::ranked::tests::intake::an_intent_that_stays_after_writing_keeps_waiting ... ok
+test send_strategy::ranked::tests::intake::an_intent_withdrawn_after_its_plan_reports_it_consumed ... ok
+test send_strategy::ranked::tests::intake::a_waiting_planner_wakes_for_content_that_fits_its_room_as_last_told ... ok
+test send_strategy::ranked::tests::intake::an_intent_withdrawn_before_its_supply_is_its_sources_to_leave_out ... ok
+test send_strategy::ranked::tests::intake::application_data_goes_by_urgency_after_the_other_ranks ... ok
+test send_strategy::ranked::tests::intake::application_data_that_does_not_fit_is_passed_over ... ok
+test send_strategy::ranked::tests::intake::application_data_of_one_urgency_takes_turns ... ok
+test send_strategy::ranked::tests::intake::content_that_does_not_fit_the_room_wakes_when_the_room_grows ... ok
+test send_strategy::ranked::tests::intake::content_another_planner_took_in_still_wakes_the_waiting_one ... ok
+test send_strategy::ranked::tests::intake::what_the_intake_publishes_after_the_close_ends_with_its_reason ... ok
+test send_strategy::ranked::tests::intake::resizing_wakes_once_the_intent_fits ... ok
+test send_strategy::ranked::tests::intake::withdrawing_what_holds_its_place_wakes_the_planner ... ok
+test send_strategy::ranked::tests::intake::withdrawn_and_dropped_tickets_leave_the_plan ... ok
+test send_strategy::ranked::tests::intake::what_the_intake_publishes_is_planned ... ok
+test send_strategy::ranked::tests::keys_wake_a_waiting_planner ... ok
+test send_strategy::ranked::tests::only_a_bulk_one_rtt_stream_alone_in_a_short_window_waits ... ok
+test send_strategy::ranked::tests::pacing_allows_zero_rtt_stream_and_one_rtt_stream_after_ack ... ok
+test send_strategy::ranked::tests::pacing_gives_a_whole_datagram_the_first_supply_then_allows_stream ... ok
+test send_strategy::ranked::tests::pacing_wait_tracks_the_current_stream_target_and_release_signal ... ok
+test send_strategy::ranked::tests::path_validation_goes_in_what_the_anti_amplification_limit_leaves ... ok
+test send_strategy::ranked::tests::path_validation_goes_past_the_window_on_a_probe_permit ... ok
+test send_strategy::ranked::tests::path_validation_needs_room_for_the_whole_expanded_datagram ... ok
+test send_strategy::ranked::tests::path_validation_waits_for_pacing_to_release_the_whole_expanded_datagram ... ok
+test send_strategy::ranked::tests::publisher::a_resize_that_fits_marks_the_waiting_planner ... ok
+test send_strategy::ranked::tests::publisher::a_withdrawal_marks_a_planner_that_left_content_that_did_not_fit ... ok
+test send_strategy::ranked::tests::publisher::a_written_intent_is_consumed_unless_it_stays ... ok
+test send_strategy::ranked::tests::publisher::content_that_does_not_fit_is_a_threshold_a_larger_room_reaches ... ok
+test send_strategy::ranked::tests::publisher::an_intent_too_large_for_every_active_link_path_waits_as_too_large ... ok
+test send_strategy::ranked::tests::publisher::content_that_fits_marks_the_waiting_planner ... ok
+test send_strategy::ranked::tests::publisher::nothing_is_too_large_without_an_active_link_path ... ok
+test send_strategy::ranked::tests::publisher::too_large_counts_the_datagram_size_alone ... ok
+test send_strategy::ranked::tests::room_watch::a_change_after_the_read_is_seen_by_the_generation_read_before ... ok
+test send_strategy::ranked::tests::room_watch::a_link_path_ended_changes_the_room ... ok
+test send_strategy::ranked::tests::room_watch::a_link_path_added_changes_the_room ... ok
+test send_strategy::ranked::tests::room_watch::a_new_role_changes_the_room ... ok
+test send_strategy::ranked::tests::room_watch::a_one_rtt_overhead_changes_the_room ... ok
+test send_strategy::ranked::tests::room_watch::a_waker_is_woken_for_one_change_and_waits_again_on_asking ... ok
+test send_strategy::ranked::tests::room_watch::a_waker_waiting_twice_is_woken_once ... ok
+test send_strategy::ranked::tests::room_watch::another_task_is_woken_as_well ... ok
+test send_strategy::ranked::tests::room_watch::each_limit_of_the_room_changes_it ... ok
+test send_strategy::ranked::tests::room_watch::keys_and_confirmation_change_the_room_once ... ok
+test send_strategy::ranked::tests::room_watch::the_first_limits_told_change_the_room ... ok
+test send_strategy::ranked::tests::room_watch::no_more_active_link_paths_changes_the_room ... ok
+test send_strategy::ranked::tests::room_watch::nothing_told_changes_nothing ... ok
+test send_strategy::ranked::tests::the_window_wait_and_the_pacing_wait_hold_together ... ok
+test send_strategy::ranked::tests::the_drivers_content_is_planned_as_each_request_gives_it ... ok
+test start::tests::a_part_can_borrow_its_start_before_and_after_distribution ... ok
+test send_strategy::ranked::tests::the_window_wait_ends_at_the_full_datagram_of_the_credit ... ok
+test start::tests::a_part_can_give_only_the_open_node_a_start_and_keep_its_configuration ... ok
+test start::tests::node_starts_preserve_part_positions_across_segments ... ok
+test v1::address_token::tests::a_token_fits_while_a_byte_of_crypto_data_does ... ok
+test v1::aead_usage::tests::a_failure_past_the_integrity_limit_is_an_error ... ok
+test v1::aead_usage::tests::a_threshold_makes_an_update_due_after_its_packets_whatever_the_aead ... ok
+test v1::aead_usage::tests::an_update_is_due_at_three_quarters_of_the_confidentiality_limit ... ok
+test v1::amplification::tests::a_validated_address_is_not_limited ... ok
+test v1::amplification::tests::pending_prepayment_is_taken_once ... ok
+test v1::amplification::tests::prepayment_lets_this_side_send_first ... ok
+test v1::amplification::tests::prepayments_accumulate_and_wake_waiters ... ok
+test v1::amplification::tests::received_bytes_add_to_prepayment_by_the_factor ... ok
+test v1::amplification::tests::without_prepayment_credit_is_factor_times_received_less_sent ... ok
+test v1::application_handles::connection::tests::a_change_wakes_every_registered_waiter_once ... ok
+test v1::application_handles::connection::tests::a_close_before_the_handshake_completed_ends_its_waits_with_the_reason ... ok
+test v1::application_handles::connection::tests::a_layer_built_again_has_an_identity_of_its_own ... ok
+test v1::application_handles::connection::tests::a_handshake_that_completed_stays_completed_once_the_connection_closed ... ok
+test v1::application_handles::connection::tests::a_layer_that_ends_before_its_selection_is_never_given ... ok
+test v1::application_handles::connection::tests::a_layer_built_before_its_selection_is_given_once_the_selection_comes ... ok
+test v1::application_handles::connection::tests::a_server_gives_its_layer_before_the_handshake_completes ... ok
+test v1::application_handles::connection::tests::what_is_kept_once_the_connection_ended_ends_every_layer ... ok
+test v1::application_handles::layer_call::tests::a_call_that_was_never_polled_withdraws_nothing ... ok
+test v1::application_handles::layer_call::tests::a_call_waits_for_its_result_and_then_lets_the_layer_go ... ok
+test v1::application_handles::layer_call::tests::a_call_that_gave_its_result_is_not_polled_again - should panic ... ok
+test v1::application_handles::layer_call::tests::the_end_of_the_layer_ends_the_call_and_its_registration ... ok
+test v1::application_handles::stream::holder::tests::copies_know_of_zero_rtt_data_in_common ... ok
+test v1::application_handles::stream::holder::tests::of_copies_on_one_thread_the_last_let_go_is_the_last ... ok
+test v1::close::tests::each_branch_becomes_its_kind_of_close ... ok
+test v1::application_handles::layer_call::tests::a_dropped_call_withdraws_its_wait_and_wakes_the_next ... ok
+test v1::close::tests::handshake_abandonment_reports_a_local_transport_close_without_a_source ... ok
+test v1::close::tests::established_end_falls_back_when_no_close_reason_was_written ... ok
+test v1::close::tests::passing_through_keeps_the_close ... ok
+test v1::close::tests::handshake_abandonment_and_application_close_keep_the_first_reason_written ... ok
+test v1::close::tests::the_cause_shows_as_its_error ... ok
+test v1::close::tests::the_abandonment_of_the_last_path_becomes_no_close_and_names_its_side ... ok
+test v1::close::tests::the_end_of_a_link_becomes_no_close ... ok
+test v1::close::tests::the_first_reason_stays ... ok
+test v1::close_packet::tests::a_longer_reason_phrase_takes_a_wider_length_field ... ok
+test v1::close_packet::tests::a_reason_phrase_is_cut_to_what_fits_at_a_character_boundary ... ok
+test v1::close_packet::tests::a_client_pads_its_close_packet_with_an_initial_packet_to_1200_bytes ... ok
+test v1::close_packet::tests::an_application_close_becomes_application_error_in_initial_and_handshake_packets ... ok
+test v1::close_packet::tests::nothing_is_sealed_without_a_level ... ok
+test v1::close_packet::tests::levels_fill_from_the_lowest_leaving_the_later_ones_their_error_codes ... ok
+test v1::crypto::send::tests::a_discarded_level_keeps_nothing ... ok
+test v1::close_packet::tests::reason_phrases_keep_within_the_credit ... ok
+test v1::crypto::send::tests::a_late_acknowledgment_takes_lost_bytes_out_of_the_unsent ... ok
+test v1::crypto::send::tests::a_packet_that_carries_all_of_a_levels_waiting_bytes_leaves_them_unsent_for_the_next_once ... ok
+test v1::crypto::send::tests::a_packet_that_leaves_bytes_of_its_level_waiting_or_of_another_level_leaves_them_in_flight ... ok
+test v1::crypto::send::tests::a_packet_that_carries_only_the_waiting_part_of_a_level_leaves_that_part_unsent ... ok
+test v1::crypto::send::tests::acknowledged_bytes_stay_acknowledged_when_a_copy_is_lost ... ok
+test v1::crypto::send::tests::crypto_frames_take_what_the_room_holds_with_their_summaries ... ok
+test v1::crypto::send::tests::acknowledged_data_is_released_from_the_first_byte_not_acknowledged ... ok
+test v1::crypto::send::tests::lost_bytes_are_sent_again_at_their_offsets ... ok
+test v1::crypto::send::tests::nothing_is_written_of_a_level_without_unsent_bytes ... ok
+test v1::crypto::send::tests::the_engine_writes_at_its_level_and_only_moves_forward ... ok
+test v1::crypto::send::tests::unsent_bytes_go_out_in_order_once ... ok
+test v1::crypto::tests::acceptance_does_not_discard_the_existing_initial_window ... ok
+test v1::crypto::tests::bytes_read_or_left_behind_were_received_already ... ok
+test v1::crypto::tests::capacities_tell_each_level ... ok
+test v1::crypto::tests::capacity_window_moves_with_the_read_position ... ok
+test v1::crypto::tests::capacity_at_the_minimum_passes_and_below_fails ... ok
+test v1::crypto::tests::client_levels_are_checked ... ok
+test v1::crypto::tests::later_level_data_waits_until_the_engine_moves ... ok
+test v1::crypto::tests::first_flight_grows_initial_in_place_and_opens_handshake_at_acceptance ... ok
+test v1::crypto::tests::handshake_minimum_depends_on_client_certificate ... ok
+test v1::crypto::tests::left_level_ignores_retransmission_and_rejects_beyond ... ok
+test v1::crypto::tests::move_backward_or_in_place_is_not_forward ... ok
+test v1::crypto::tests::move_with_data_stored_ahead_of_a_gap_fails ... ok
+test v1::crypto::tests::open_frame_past_capacity_exceeds_buffer ... ok
+test v1::crypto::tests::out_of_order_data_waits_for_the_gap ... ok
+test v1::crypto::tests::move_with_unread_bytes_fails_and_changes_nothing ... ok
+test v1::crypto::tests::open_stores_and_reads_in_order ... ok
+test v1::crypto::tests::paged_buffer_reassembles_across_pages ... ok
+test v1::crypto::tests::paged_receiver_reads_in_order ... ok
+test v1::crypto::tests::paged_receiver_refuses_to_leave_unread_bytes ... ok
+test v1::crypto::tests::reading_a_refused_level_returns_zero ... ok
+test v1::crypto::tests::paged_receiver_window_across_pages ... ok
+test v1::crypto::tests::preread_consumes_only_the_ordered_bytes_requested_each_time ... ok
+test v1::crypto::tests::refused_level_errors_on_data_and_ignores_empty ... ok
+test v1::crypto::tests::windows::a_grant_checks_the_transport_floor_and_the_declared_requirement ... ok
+test v1::crypto::tests::skipping_a_level_leaves_it_unchanged ... ok
+test v1::crypto::tests::windows::a_server_never_builds_the_ticket_input ... ok
+test v1::crypto::tests::windows::enabling_each_input_only_builds_that_buffer_and_preserves_earlier_progress ... ok
+test v1::crypto::tests::windows::staged::a_short_handshake_grant_leaves_the_client_free_to_retry ... ok
+test v1::crypto::tests::windows::staged::a_short_ticket_grant_keeps_the_handshake_buffer_and_allows_retry ... ok
+test v1::crypto::tests::windows::staged::client_settings_cannot_enlarge_a_server_preread_or_enable_tickets ... ok
+test v1::crypto::tests::windows::staged::all_at_once_windows_can_be_reused_but_not_replaced_or_reopened ... ok
+test v1::crypto::tests::windows::staged::checking_later_grants_does_not_open_buffers_or_waive_activation_order ... ok
+test v1::crypto::tests::windows::staged::installing_a_later_window_and_growing_initial_preserve_the_reader ... ok
+test v1::crypto::tests::windows::staged::preread_growth_keeps_the_same_initial_and_defers_the_next_buffer ... ok
+test v1::crypto::tests::windows::staged::preread_uses_the_final_servers_handshake_requirement ... ok
+test v1::datagram_batch::tests::a_close_packet_sent_again_is_copied_into_the_buffer_after_the_waiting_datagrams ... ok
+test v1::datagram_batch::tests::a_client_initial_and_a_handshake_packet_are_coalesced_and_padded_to_1200 ... ok
+test v1::datagram_batch::tests::a_datagram_gets_back_what_it_counted_at_its_own_recovery_layer ... ok
+test v1::datagram_batch::tests::a_datagram_goes_to_the_link_with_its_marking_and_each_packet_records_it ... ok
+test v1::datagram_batch::tests::a_datagram_is_22_bytes_longer_than_the_local_connection_ids ... ok
+test v1::datagram_batch::tests::a_datagram_taken_out_takes_its_bytes_with_it ... ok
+test v1::datagram_batch::tests::a_datagram_given_up_in_the_middle_of_a_waiting_batch_keeps_the_others_in_order ... ok
+test v1::datagram_batch::tests::a_frame_that_does_not_fit_comes_back_unwritten ... ok
+test v1::datagram_batch::tests::a_packet_after_a_key_update_has_the_next_key_phase ... ok
+test v1::datagram_batch::tests::a_packet_of_padding_alone_brings_the_datagram_to_its_floor ... ok
+test v1::datagram_batch::tests::a_packet_without_frames_takes_its_header_back ... ok
+test v1::datagram_batch::tests::a_panic_neither_seals_nor_batches ... ok
+test v1::datagram_batch::tests::a_probe_with_only_an_ack_uses_no_permit ... ok
+test v1::datagram_batch::tests::a_probe_uses_a_permit ... ok
+test v1::datagram_batch::tests::a_second_packet_of_a_space_is_a_mistake - should panic ... ok
+test v1::datagram_batch::tests::a_server_pads_only_an_ack_eliciting_initial_packet ... ok
+test v1::datagram_batch::tests::a_round_asks_for_room_as_it_goes_and_keeps_it_once_handed_over ... ok
+test v1::datagram_batch::tests::a_stale_probe_size_writes_nothing_even_with_the_probe_floor_and_mark ... ok
+test v1::datagram_batch::tests::a_short_packet_is_padded_for_the_header_protection_sample ... ok
+test v1::datagram_batch::tests::ack_only_content_is_not_limited_by_what_may_go_in_flight ... ok
+test v1::datagram_batch::tests::an_uncharged_datagram_is_not_ect ... ok
+test v1::datagram_batch::tests::app_limited::a_packet_sealed_while_limited_by_the_application_says_so ... ok
+test v1::datagram_batch::tests::attempt_room::empty_and_unwound_attempts_leave_no_packet_number_or_summary_in_the_batch ... ok
+test v1::datagram_batch::tests::app_limited::the_datagram_that_takes_the_window_down_is_marked_but_not_the_next ... ok
+test v1::datagram_batch::tests::dropping_take_accepted_early_leaves_the_rest_in_order ... ok
+test v1::datagram_batch::tests::event_packet_snapshots_stay_unallocated_when_unused_and_stay_aligned_across_settlement ... ok
+test v1::datagram_batch::tests::padding_goes_before_the_frames_of_a_closed_packet ... ok
+test v1::datagram_batch::tests::nothing_follows_a_short_packet - should panic ... ok
+test v1::datagram_batch::tests::the_payloads_lent_are_what_was_written_and_the_list_lent_is_reused ... ok
+test v1::datagram_batch::tests::take_discarded_preserves_partial_event_snapshot_prefix_without_rotation ... ok
+test v1::datagram_room::tests::a_link_path_of_1200_bytes_gives_its_frames_what_the_header_and_tag_leave ... ok
+test v1::datagram_room::tests::a_link_path_that_does_not_carry_1200_bytes_gives_none ... ok
+test v1::datagram_room::tests::the_size_in_use_bounds_the_room ... ok
+test v1::dispatch::tests::a_server_receives_no_handshake_done ... ok
+test v1::dispatch::tests::crypto_is_not_permitted_in_zero_rtt ... ok
+test v1::dispatch::tests::handshake_done_is_only_in_one_rtt_packets ... ok
+test v1::ecn::tests::a_capable_link_path_takes_ce_as_a_congestion_event ... ok
+test v1::driver_part::declarations::dispatch::tests::dispatch_parts_crosses_seven_item_segment_boundary ... ok
+test v1::ecn::tests::a_ce_count_beyond_the_marked_packets_sent_fails_it ... ok
+test v1::ecn::tests::a_count_beyond_the_packets_sent_fails_it ... ok
+test v1::ecn::tests::a_failed_validation_asks_whether_to_validate_again ... ok
+test v1::ecn::tests::a_failed_link_path_takes_no_congestion_event_and_stays_failed ... ok
+test v1::ecn::tests::a_frame_that_does_not_increase_the_largest_acknowledged_is_not_validated ... ok
+test v1::ecn::tests::a_frame_without_marked_packets_newly_acknowledged_leaves_it_unvalidated ... ok
+test v1::ecn::tests::a_link_path_that_may_not_mark_or_holds_is_not_ect_and_asks_nothing ... ok
+test v1::ecn::tests::a_marked_packet_acknowledged_keeps_the_losses_from_failing_it ... ok
+test v1::datagram_batch::tests::what_the_link_leaves_waits_in_order_and_the_buffer_does_not_grow_with_the_rounds ... ok
+test v1::ecn::tests::an_active_link_path_starts_its_test_at_its_first_marking ... ok
+test v1::ecn::tests::a_retired_space_has_nothing_outstanding ... ok
+test v1::ecn::tests::an_increase_short_of_the_newly_acknowledged_marked_packets_fails_it ... ok
+test v1::ecn::tests::ce_with_some_marked_packets_counted_ect_is_a_congestion_event_while_unvalidated ... ok
+test v1::ecn::tests::every_marked_packet_declared_lost_fails_it ... ok
+test v1::ecn::tests::counts_that_cover_the_newly_acknowledged_marked_packets_make_it_capable ... ok
+test v1::ecn::tests::every_newly_acknowledged_marked_packet_reported_ce_fails_it_while_unvalidated ... ok
+test v1::ecn::tests::missing_counts_fail_it ... ok
+test v1::ecn::tests::more_counted_than_newly_acknowledged_passes ... ok
+test v1::error::tests::a_broken_key_update_rule_closes_with_key_update_error ... ok
+test v1::error::tests::a_rejected_frame_of_streams_closes_with_its_code_and_its_type ... ok
+test v1::error::tests::a_rejected_retirement_is_a_protocol_violation_of_its_frame_type ... ok
+test v1::error::tests::an_ack_of_a_packet_not_sent_is_a_protocol_violation_of_its_frame_type ... ok
+test v1::error::tests::an_ack_of_a_rejected_zero_rtt_packet_is_a_protocol_violation_of_its_frame_type ... ok
+test v1::error::tests::an_ack_with_old_keys_closes_with_key_update_error ... ok
+test v1::error::tests::the_aead_limit_closes_with_aead_limit_reached ... ok
+test v1::error::tests::the_reason_phrase_describes_the_violation ... ok
+test v1::handshake_done::tests::a_client_carries_the_token_of_a_retry_it_goes_on_after ... ok
+test v1::handshake_done::tests::a_client_hands_each_token_over_once ... ok
+test v1::first_flight::tests::put_back_on_drop_restores_unread_taken_records_when_dropped ... ok
+test v1::handshake_done::tests::a_client_writes_nothing ... ok
+test v1::handshake_done::tests::a_server_writes_the_frame_it_is_given ... ok
+test v1::handshake_done::tests::a_frame_that_does_not_wait_is_not_written ... ok
+test v1::handshake_done::tests::a_lost_frame_waits_again_until_one_is_delivered ... ok
+test v1::handshake_done::tests::the_frame_waits_once_it_becomes_due ... ok
+test v1::key_phase::tests::a_generation_this_path_skipped_leaves_the_one_before ... ok
+test v1::key_phase::tests::an_ack_frame_from_the_trigger_up_acknowledges_it ... ok
+test v1::key_phase::tests::the_numbers_of_another_generation_are_none ... ok
+test v1::key_phase::tests::the_sent_numbers_keep_their_own_generations ... ok
+test v1::key_update::tests::a_second_update_of_the_peer_before_its_first_was_acknowledged_is_a_key_update_error ... ok
+test v1::key_update::tests::a_second_update_waits_for_an_acknowledgment_then_three_probe_timeouts ... ok
+test v1::key_update::tests::at_three_quarters_the_first_update_is_initiated_and_the_peer_opens_it ... ok
+test v1::key_update::tests::an_ack_under_older_keys_of_a_newer_packet_is_a_key_update_error ... ok
+test v1::key_update::tests::no_update_before_the_handshake_is_confirmed ... ok
+test v1::key_update::tests::below_three_quarters_of_the_limit_nothing_is_initiated ... ok
+test v1::key_update::tests::chacha20_poly1305_never_initiates ... ok
+test v1::key_update::tests::the_answer_to_this_sides_update_is_not_checked ... ok
+test v1::key_update::tests::with_only_the_closing_packet_left_an_unacknowledged_update_closes_and_an_acknowledged_one_does_not_wait ... ok
+test v1::keys::protection::tests::generic_key_generations_and_one_rtt_keys_work_via_one_rtt_protection ... ok
+test v1::keys::protection::tests::initial_key_store_exposes_versioned_send_receive_and_lifecycle ... ok
+test v1::keys::protection::tests::server_initial_crypto_leaves_single_version_keys_unchanged ... ok
+test v1::keys::protection::tests::single_space_one_rtt_round_trips_and_tracks_version ... ok
+test v1::long_header_claim::tests::another_version_or_a_short_header_does_not_belong ... ok
+test v1::long_header_claim::tests::a_long_header_from_another_attempt_does_not ... ok
+test v1::long_header_claim::tests::a_long_header_from_the_peers_handshake_connection_id_belongs ... ok
+test v1::loss_detection::tests::declare_lost_bridges_pure_acks_and_pmtu_probes_for_persistent_congestion ... ok
+test v1::long_header_claim::tests::before_the_peer_is_known_only_a_client_takes_one ... ok
+test v1::loss_detection::tests::declare_lost_does_not_use_pmtu_probe_as_persistent_congestion_endpoint ... ok
+test v1::migration::tests::a_dropped_admission_builds_nothing ... ok
+test v1::migration::tests::a_failed_validation_after_a_port_change_moves_the_layer_back ... ok
+test v1::migration::tests::a_failed_validation_ends_a_candidate_and_reverts_the_active_link_path ... ok
+test v1::migration::tests::a_link_path_at_another_local_end_waits_for_its_validation_whatever_the_policy ... ok
+test v1::migration::tests::a_move_after_validation_moves_the_layer_of_the_active_link_path_then ... ok
+test v1::migration::tests::a_move_that_names_other_link_paths_gets_a_new_layer ... ok
+test v1::migration::tests::a_new_address_gets_a_new_layer_and_the_active_one_settles ... ok
+test v1::migration::tests::a_port_change_moves_the_recovery_layer_and_the_active_one_becomes_a_candidate ... ok
+test v1::migration::tests::a_packet_processed_at_the_old_local_end_without_switching_back_switches_nothing ... ok
+test v1::migration::tests::a_switch_after_validation_waits_and_is_made_once_validated ... ok
+test v1::migration::tests::a_switch_takes_only_the_non_probing_packet_of_the_highest_number_on_another_link_path ... ok
+test v1::migration::tests::following::a_client_following_the_peer_waits_even_without_an_active_link_path ... ok
+test v1::migration::tests::following::a_client_not_following_the_peer_stays_and_a_server_switches_as_before ... ok
+test v1::migration::tests::an_ended_link_path_is_no_fallback_and_moves_nothing_back ... ok
+test v1::migration::tests::following::a_client_following_the_peer_validates_its_new_address_before_switching ... ok
+test v1::migration::tests::following::only_the_first_link_path_says_whether_the_client_follows_the_peer ... ok
+test v1::migration::tests::only_the_port_changing_on_the_same_end_proves_a_same_network_address_change ... ok
+test v1::migration::tests::opening::an_additional_path_waits_for_its_first_address_but_does_not_change_migration ... ok
+test v1::migration::tests::opening::an_already_validated_address_needs_no_additional_wait ... ok
+test v1::migration::tests::the_active_link_path_validated_needs_no_fallback ... ok
+test v1::migration::tests::the_fallback_settles_at_least_until_the_validation_gives_up ... ok
+test v1::migration::tests::the_fixed_part_ends_neither_the_active_link_path_nor_the_fallback ... ok
+test v1::migration::tests::the_recommended_challenge_timing_doubles_from_the_probe_timeout ... ok
+test v1::migration::tests::the_recommended_policy_drops_the_newer_packets_at_an_old_local_end_and_processes_the_late ... ok
+test v1::migration::tests::the_recommended_policy_keeps_four_candidates_and_one_settling_link_path ... ok
+test v1::migration::tests::the_recommended_policy_switches_at_once_and_moves_the_layer_within_a_network_address ... ok
+test v1::new_token::tests::a_client_writes_no_token ... ok
+test v1::new_token::tests::a_peer_the_issuer_cannot_bind_a_token_to_gets_none ... ok
+test v1::new_token::tests::no_token_is_sent_when_the_issuer_fails ... ok
+test v1::new_token::tests::an_issued_token_waits_and_is_written_once ... ok
+test v1::new_token::tests::a_lost_token_waits_again_until_it_is_delivered ... ok
+test v1::new_token::tests::the_oldest_token_goes_once_more_are_kept ... ok
+test v1::packet_writer::tests::incompatible_attempts_leave_the_allocation_alone ... ok
+test v1::packet_writer::tests::an_unfinished_attempt_is_dropped_once_even_with_a_mismatched_capacity ... ok
+test v1::packet_writer::tests::only_an_empty_allocation_within_the_limit_is_kept ... ok
+test v1::new_token::tests::the_waiting_tokens_go_in_order_as_far_as_they_fit ... ok
+test v1::packet_writer::tests::losing_the_allocation_does_not_lose_the_attempt ... ok
+test v1::parameters::tests::a_server_states_the_clients_first_destination_and_no_retry ... ok
+test v1::parameters::tests::a_read_failure_of_version_1_alone_is_its_error ... ok
+test v1::parameters::tests::a_server_with_a_zero_length_connection_id_has_no_preferred_address ... ok
+test v1::parameters::tests::local_parameters_are_settled_when_sent ... ok
+test v1::parameters::tests::after_a_retry_a_server_states_the_retrys_source ... ok
+test v1::parameters::tests::part_zero_rtt_check_handles_empty_and_multi_parameter_parts ... ok
+test v1::parameters::tests::resumption::a_lowered_limit_fails_version_1s_check_of_accepted_0_rtt ... ok
+test v1::parameters::tests::resumption::a_policy_that_rejects_sends_the_configured_values ... ok
+test v1::parameters::tests::resumption::absent_limits_are_their_defaults ... ok
+test v1::parameters::tests::resumption::an_absent_limit_is_lowered_to_its_default ... ok
+test v1::parameters::tests::resumption::configured_values_that_lower_a_limit_reject_0_rtt ... ok
+test v1::parameters::tests::resumption::configured_values_that_lower_no_limit_accept_0_rtt ... ok
+test v1::parameters::tests::resumption::each_lowered_limit_is_named_with_both_values ... ok
+test v1::parameters::tests::resumption::remembered_parameters_that_do_not_read_reject_0_rtt ... ok
+test v1::parameters::tests::resumption::the_parameters_of_other_parts_are_ignored ... ok
+test v1::parameters::tests::resumption::the_remembered_values_are_sent_over_those_configured ... ok
+test v1::parameters::tests::the_initial_source_connection_id_states_the_peers ... ok
+test v1::parameters::tests::the_value_of_another_parts_parameter_is_that_parts_error ... ok
+test v1::path_availability::tests::a_silent_close_passes_through_without_a_timer ... ok
+test v1::path_availability::tests::absent_expired_and_unrepresentable_waits_leave_no_timer ... ok
+test v1::path_availability::tests::by_default_no_candidate_being_validated_closes ... ok
+test v1::path_availability::tests::by_default_the_latest_candidate_of_a_path_not_abandoned_is_waited_for ... ok
+test v1::path_availability::tests::recovery_cancels_the_old_deadline_even_if_another_loss_follows ... ok
+test v1::path_availability::tests::repeated_loss_does_not_extend_the_wait_and_expiration_is_consumed_once ... ok
+test v1::path_availability::tests::losing_the_last_path_closes_by_default ... ok
+test v1::path_validation::tests::a_challenge_due_while_validating_sends_another_and_starts_nothing_new ... ok
+test v1::path_validation::tests::a_challenge_not_accepted_yet_validates_without_an_rtt ... ok
+test v1::path_validation::tests::a_dropped_validation_concludes_nothing ... ok
+test v1::path_validation::tests::a_challenge_not_expanded_validates_the_address_only_and_a_second_validation_follows ... ok
+test v1::path_validation::tests::a_response_over_another_link_path_validates_without_an_rtt ... ok
+test v1::path_validation::tests::a_late_response_to_an_earlier_challenge_still_validates ... ok
+test v1::path_validation::tests::a_response_over_the_link_path_validates_address_and_mtu_with_its_rtt ... ok
+test v1::path_validation::tests::a_response_that_echoes_no_challenge_concludes_nothing ... ok
+test v1::path_validation::tests::four_challenges_are_kept_and_a_fifth_forgets_the_oldest ... ok
+test v1::path_validation::tests::the_next_challenge_comes_due_and_the_validation_gives_up_at_the_first_ones_instant ... ok
+test v1::path_validation::tests::the_timing_counts_from_a_datagram_accepted_later_than_now ... ok
+test v1::path_validation::tests::the_timing_counts_from_the_datagram_accepted ... ok
+test v1::preferred_address::driver::learning::tests::handshake_token_and_preferred_address_are_learned_only_on_the_initial_key ... ok
+test v1::path_validation::tests::the_second_validation_that_gives_up_says_the_path_cannot_carry_1200_bytes ... ok
+test v1::pto::driver::tests::a_timeout_past_the_last_representable_instant_gives_no_deadline ... ok
+test v1::preferred_address::probe::tests::cancelling_releases_only_that_waiter_and_the_first_result_survives ... ok
+test v1::pto::driver::tests::a_loss_time_in_any_space_disarms_the_probe_timeout ... ok
+test v1::pto::driver::tests::counts_from_the_last_ack_eliciting_packet ... ok
+test v1::receive::tests::a_changed_byte_fails_authentication ... ok
+test v1::receive::tests::a_discarded_previous_generation_leaves_the_next_one ... ok
+test v1::receive::tests::a_packet_over_a_new_link_reaches_a_client_only_on_a_path_it_follows_the_peer_on ... ok
+test v1::receive::tests::a_packet_opens_with_its_number_and_payload ... ok
+test v1::receive::tests::reserved_bits_are_those_of_the_header_form ... ok
+test v1::receive::tests::numbers_of_an_older_generation_select_the_previous_one ... ok
+test v1::receive::tests::a_packet_too_short_for_the_sample_does_not_open ... ok
+test v1::receive::tests::zero_rtt_and_one_rtt_share_the_application_data_space ... ok
+test v1::receive::tests::the_key_phase_and_the_packet_number_select_the_generation ... ok
+test v1::recovery::feedback_driver::declared::tests::empty_feedback_slots_crosses_seven_item_segment_boundary ... ok
+test v1::recovery::feedback_driver::early_return::tests::a_link_path_gives_way_from_the_stalled_backoff_when_another_link_path_is_active ... ok
+test v1::recovery::feedback_driver::declared::tests::combined_retained_feedback_folds_three_extensions_to_the_right ... ok
+test v1::recovery::feedback_driver::early_return::tests::a_packet_whose_content_was_handed_back_by_a_probe_is_not_handed_back_again ... ok
+test v1::recovery::feedback_driver::early_return::tests::a_link_path_is_beside_another_when_it_is_active_and_another_logical_path_has_an_active_one ... ok
+test v1::recovery::feedback_driver::early_return::tests::every_unacknowledged_ack_eliciting_packet_of_every_space_is_handed_back_once ... ok
+test v1::recovery::feedback_driver::early_return::tests::a_packet_handed_back_is_kept_for_a_late_acknowledgment_and_its_ending_link_path ... ok
+test v1::recovery::feedback_driver::tests::ending_records_release_the_journal_before_returning_non_clone_summaries ... ok
+test v1::retry::tests::a_retry_after_a_packet_from_the_server_is_dropped ... ok
+test v1::recovery::held_charges::tests::each_link_has_its_own_charges_in_the_order_they_came ... ok
+test v1::retry::tests::a_retry_whose_tag_does_not_verify_is_dropped ... ok
+test v1::retry::tests::a_retry_for_another_version_is_dropped_even_with_valid_tag_for_expected_version ... ok
+test v1::retry::tests::a_retry_without_a_token_is_dropped ... ok
+test v1::retry::tests::the_default_policy_goes_on ... ok
+test v1::retry::tests::a_retry_from_the_first_destination_is_dropped ... ok
+test v1::retry::tests::the_keys_after_a_retry_are_derived_from_its_source ... ok
+test v1::retry::tests::a_valid_retry_gives_its_source_and_token ... ok
+test v1::send::longer_ack::tests::a_longer_ack_frame_says_the_same ... ok
+test v1::send::tests::a_sealed_datagram_counts_one_probe_off_in_each_space_it_carries_ack_eliciting ... ok
+test v1::send::tests::an_ack_frame_is_long_enough_for_a_packet_without_padding ... ok
+test v1::send::tests::a_request_waits_for_a_one_rtt_ping_independently_of_timeout_counts ... ok
+test v1::send::tests::an_ack_frame_without_room_for_its_ack_delay_is_the_shortest ... ok
+test v1::send::tests::build_ack_for_room_measures_custom_frame_and_falls_back_to_zero_delay ... ok
+test v1::send::tests::handshake_done_goes_in_1_rtt_packets_only ... ok
+test v1::send::tests::new_token_goes_in_1_rtt_packets_of_the_active_link_path_only ... ok
+test v1::send::tests::each_level_s_crypto_frames_go_in_packets_of_that_level_only ... ok
+test v1::send::tests::an_ack_frame_without_room_for_every_range_leaves_out_the_smallest ... ok
+test v1::send::tests::path_challenge_and_path_response_go_in_every_one_rtt_packet ... ok
+test v1::send::tests::only_a_ping_that_fits_is_reported_and_sealing_answers_the_request ... ok
+test v1::send::tests::supply_ack_with_writes_frame_and_updates_state ... ok
+test v1::send::tests::path_challenge_and_path_response_rank_right_after_acknowledgments ... ok
+test v1::send::tests::the_shortest_crypto_frame_grows_with_its_offset ... ok
+test v1::send_planning::tests::a_clients_initial_takes_its_token_with_the_tokens_length ... ok
+test v1::send_planning::tests::content_the_driver_gathers_on_an_event_keeps_the_preference_the_call_saw ... ok
+test v1::send_planning::tests::nothing_is_sent_without_a_connection_id_to_send_with ... ok
+test v1::send_planning::tests::the_header_protection_sample_takes_what_the_packet_number_leaves_of_four_bytes ... ok
+test v1::send_planning::tests::the_packet_number_and_the_length_field_take_what_they_need ... ok
+test v1::send::tests::the_ranges_an_ack_frame_left_out_are_reported_after_it_is_acknowledged ... ok
+test v1::sending::send_path::declared::extra_writer::tests::extra_writer_list_crosses_seven_item_segment_boundary ... ok
+test v1::send_planning::tests::a_packet_takes_its_header_with_the_shortest_connection_id_and_its_tag ... ok
+test v1::sending::send_path::declared::extra_writer::tests::single_extra_writer_needs_extract_and_reborrow ... ok
+test v1::spaces::ack_driver::tests::an_ack_frame_of_another_space_leaves_the_key_update_unacknowledged ... ok
+test v1::spaces::ack_driver::tests::the_ranges_an_ack_frame_left_out_stay_to_report ... ok
+test v1::spaces::ack_driver::tests::an_ack_frame_of_the_application_data_space_acknowledges_the_key_update ... ok
+test v1::streams::frame_release_tests::locked_data_released_by_a_stream_frame_has_max_data_sent ... ok
+test v1::streams::frame_release_tests::locked_data_released_by_a_reset_stream_has_max_data_sent ... ok
+test v1::streams::frame_release_tests::locked_data_released_by_the_kinds_reset_frame_has_max_data_sent ... ok
+test v1::streams::frame_release_tests::owned_data_released_by_a_reset_stream_has_max_data_sent ... ok
+test v1::streams::frame_release_tests::owned_data_released_by_a_stream_frame_has_max_data_sent ... ok
+test v1::streams::frame_release_tests::owned_data_released_by_the_kinds_reset_frame_has_max_data_sent ... ok
+test v1::streams::locked::application::tests::a_read_without_data_waits_for_a_stream_frame ... ok
+test v1::streams::locked::application::tests::a_reclaimed_stream_leaves_its_handles_with_their_last_results ... ok
+test v1::streams::locked::application::tests::a_servers_reader_tells_whether_its_stream_had_data_in_zero_rtt_packets ... ok
+test v1::streams::locked::application::tests::a_reset_stream_keeps_no_waker_of_its_waiting_write ... ok
+test v1::streams::locked::application::tests::a_set_without_events_reclaims_as_one_with_them ... ok
+test v1::streams::locked::application::tests::a_stopped_stream_keeps_no_waker_of_its_waiting_write ... ok
+test v1::streams::locked::application::tests::a_stream_of_the_peer_gives_its_parts_as_the_peers_and_its_reset_once ... ok
+test v1::streams::locked::application::tests::a_stream_of_this_side_gives_each_change_of_its_parts_and_its_data ... ok
+test v1::streams::locked::application::tests::a_unidirectional_stream_of_this_side_is_reclaimed_once_acknowledged ... ok
+test v1::streams::locked::application::tests::a_write_at_the_stream_limit_waits_for_max_stream_data ... ok
+test v1::streams::locked::application::tests::a_write_without_connection_credit_waits_for_max_data ... ok
+test v1::streams::locked::application::tests::a_writer_without_options_writes_with_the_defaults ... ok
+test v1::streams::locked::application::tests::abort_reading::abandoning_wakes_the_other_readers_and_drops_what_was_not_read ... ok
+test v1::streams::locked::application::tests::accepting::a_dropped_wait_leaves_no_waker_and_no_needless_wake ... ok
+test v1::streams::locked::application::tests::abort_reading::abandoning_after_the_layers_end_does_nothing ... ok
+test v1::streams::locked::application::tests::accepting::a_frame_wakes_as_many_as_it_opens_streams_for_in_the_order_they_wait ... ok
+test v1::streams::locked::application::tests::accepting::a_reset_or_a_stop_opens_the_streams_to_accept_too ... ok
+test v1::streams::locked::application::tests::accepting::a_stream_accepted_before_its_first_frame_is_accepted_once ... ok
+test v1::streams::locked::application::tests::accepting::a_stream_accepted_without_a_frame_is_reclaimed_once_both_are_done_with_it ... ok
+test v1::streams::locked::application::tests::accepting::a_stream_ended_before_it_is_accepted_is_kept ... ok
+test v1::streams::locked::application::tests::accepting::a_woken_wait_that_is_dropped_wakes_the_next ... ok
+test v1::streams::locked::application::tests::accepting::streams_a_higher_one_opened_are_accepted_first ... ok
+test v1::streams::locked::application::tests::accepting_waits_for_the_peer_to_open_a_stream ... ok
+test v1::streams::locked::application::tests::acknowledged::dropped_waits_for_acknowledgment_leave_no_waker ... ok
+test v1::streams::locked::application::tests::an_owned_accept_goes_to_another_thread ... ok
+test v1::streams::locked::application::tests::data_blocked::a_write_the_layer_ends_for_in_between_gives_the_end ... ok
+test v1::streams::locked::application::tests::data_blocked::a_write_the_limit_was_raised_for_in_between_asks_for_no_data_blocked ... ok
+test v1::streams::locked::application::tests::dropping_the_handles_gives_the_parts_up ... ok
+test v1::streams::locked::application::tests::default_config_sets_congestion_scaled_send_buffer_limit ... ok
+test v1::streams::locked::application::tests::dropping_the_reader_of_a_received_stream_reclaims_it ... ok
+test v1::streams::locked::application::tests::every_holder_that_waits_is_woken ... ok
+test v1::streams::locked::application::tests::every_wait_ends_with_the_same_end_of_the_layer ... ok
+test v1::streams::locked::application::tests::every_writer_of_a_stream_that_waits_for_connection_credit_is_woken ... ok
+test v1::sending::accepted::tests::a_forgotten_packet_leaves_everything_that_counts_it ... ok
+test v1::streams::locked::application::tests::local_end::a_reset_ends_a_wait_for_acknowledgment_through_another_share ... ok
+test v1::streams::locked::application::tests::local_end::a_close_wakes_a_write_that_waits_through_another_share ... ok
+test v1::streams::locked::application::tests::local_end::a_reset_wakes_a_write_that_waits_through_another_share ... ok
+test v1::streams::locked::application::tests::opening_at_the_limit_waits_and_asks_for_more_until_max_streams ... ok
+test v1::streams::locked::application::tests::read_write::a_reader_reports_no_progress_and_the_end_as_none ... ok
+test v1::streams::locked::application::tests::read_write::a_writer_reports_an_empty_input_as_none ... ok
+test v1::streams::locked::application::tests::send_buffer_budget_wakes_blocked_writer_on_reset_and_stop_sending ... ok
+test v1::streams::locked::application::tests::send_buffer_limit::a_larger_congestion_window_raises_the_limit_and_wakes_the_writer_held_back ... ok
+test v1::streams::locked::application::tests::send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frames ... ok
+test v1::streams::locked::application::tests::send_buffer_limit::fixed_and_unbounded_limits_ignore_the_congestion_window ... ok
+test v1::streams::locked::application::tests::sharing::a_handle_is_shared_by_every_requirement ... ok
+test v1::streams::locked::application::tests::sharing::a_handle_tells_its_stream_id_once_its_stream_was_reset_or_reclaimed ... ok
+test v1::streams::locked::application::tests::send_buffer_limit::a_smaller_congestion_window_holds_writers_until_acks_bring_use_below_the_limit ... ok
+test v1::streams::locked::application::tests::sharing::a_handle_tells_its_stream_id_once_the_layer_ended ... ok
+test v1::streams::locked::application::tests::none_send_buffer_budget_imposes_no_local_cap ... ok
+test v1::streams::locked::application::tests::stop_and_reset_have_their_frames_sent ... ok
+test v1::application_handles::stream::holder::tests::of_copies_let_go_on_many_threads_one_is_the_last ... ok
+test v1::streams::locked::application::tests::stop_sending::a_blocked_write_wakes_and_keeps_the_first_stop_code ... ok
+test v1::streams::locked::application::tests::sharing::the_last_copy_of_each_part_gives_it_up_once ... ok
+test v1::streams::locked::application::tests::stop_sending::a_later_stop_does_not_replace_the_applications_reset ... ok
+test v1::streams::locked::application::tests::the_drivers_panic_ends_every_wait_and_changes_no_stream ... ok
+test v1::streams::locked::application::tests::wakes::a_stop_and_a_larger_limit_wake_a_writer_outside_the_locks ... ok
+test v1::streams::locked::application::tests::wakes::a_stop_ends_a_shared_wait_outside_the_locks ... ok
+test v1::streams::locked::application::tests::wakes::a_stream_of_the_peer_wakes_who_accepts_outside_the_locks ... ok
+test v1::streams::locked::application::tests::wakes::a_write_whose_input_panics_wakes_who_waits_for_the_credit_it_took ... ok
+test v1::streams::locked::application::tests::wakes::an_intent_nobody_can_carry_wakes_outside_the_locks ... ok
+test v1::streams::locked::application::tests::sharing::copies_dropped_at_once_give_the_part_up_once ... ok
+test v1::streams::locked::application::tests::wakes::an_acknowledgment_wakes_outside_the_locks ... ok
+test v1::streams::locked::application::tests::wakes::the_end_of_the_layer_wakes_everyone_outside_the_locks ... ok
+test v1::streams::locked::application::tests::wakes::giving_a_stream_up_drops_its_wakers_outside_the_locks ... ok
+test v1::streams::locked::application::tests::wakes::the_applications_operations_wake_outside_the_locks ... ok
+test v1::streams::locked::application::tests::wakes::the_parameters_of_the_peer_wake_a_writer_outside_the_locks ... ok
+test v1::streams::locked::application::tests::wakes::the_frames_of_the_peer_wake_a_reader_outside_the_locks ... ok
+test v1::streams::locked::application::tests::wakes::the_fate_of_a_reset_frame_wakes_outside_the_locks ... ok
+test v1::streams::locked::application::tests::write_all_writes_through_a_borrowed_writer_with_other_options ... ok
+test v1::streams::locked::tests::a_frame_of_a_stream_this_side_has_not_opened_is_a_stream_state_error ... ok
+test v1::streams::locked::tests::a_dropped_reader_waits_for_the_final_size_to_reclaim_the_stream ... ok
+test v1::streams::locked::application::tests::wakes::what_a_stream_gives_back_wakes_the_others_outside_the_locks ... ok
+test v1::streams::locked::tests::a_late_frame_of_a_reclaimed_stream_is_ignored ... ok
+test v1::streams::locked::tests::a_peer_stream_is_reclaimed_once_its_request_is_read_and_its_answer_acknowledged ... ok
+test v1::streams::locked::tests::a_late_ack_removes_only_one_locked_retransmission ... ok
+test v1::streams::locked::tests::a_peer_unidirectional_stream_read_to_its_end_is_reclaimed ... ok
+test v1::streams::locked::tests::a_peer_stream_opens_the_lower_ones_but_only_it_is_built ... ok
+test v1::streams::locked::tests::a_reset_is_sent_until_acknowledged ... ok
+test v1::streams::locked::tests::a_sending_part_frame_of_a_peer_unidirectional_stream_is_a_stream_state_error ... ok
+test v1::streams::locked::tests::a_stream_beyond_the_limit_granted_to_the_peer_is_a_stream_limit_error ... ok
+test v1::streams::locked::tests::a_stream_frame_in_a_zero_rtt_packet_marks_its_stream ... ok
+test v1::streams::locked::tests::a_stream_intent_tells_how_much_one_supply_could_write ... ok
+test v1::streams::locked::tests::a_supply_lowers_the_count_without_a_new_ticket ... ok
+test v1::streams::locked::tests::a_stream_intent_follows_the_data_waiting ... ok
+test v1::streams::locked::tests::a_supply_stops_at_a_different_urgency_even_with_room_left ... ok
+test v1::streams::locked::tests::a_wider_max_stream_data_resizes_its_intent ... ok
+test v1::streams::locked::tests::data_beyond_the_connection_limit_is_a_flow_control_error ... ok
+test v1::streams::locked::tests::every_part_hears_the_same_end_of_the_layer ... ok
+test v1::streams::locked::tests::acknowledging_a_prefix_preserves_the_locked_intent_and_releases_budget_once ... ok
+test v1::streams::locked::tests::data_sent_again_adds_up_with_the_data_after_it ... ok
+test v1::streams::locked::tests::extension_resets::a_reset_frame_of_the_kind_on_a_stream_not_opened_is_a_stream_state_error ... ok
+test v1::streams::locked::tests::extension_resets::the_peers_parameters_of_this_handshake_allow_the_kinds_reset ... ok
+test v1::streams::locked::tests::max_stream_data_raises_the_limit_of_the_sending_part ... ok
+test v1::streams::locked::tests::max_streams_raises_the_limit_on_this_sides_streams ... ok
+test v1::streams::locked::tests::nothing_is_written_once_the_layer_ended ... ok
+test v1::streams::locked::tests::only_data_with_the_same_parameters_adds_up ... ok
+test v1::streams::locked::tests::reading_the_end_after_the_answer_is_acknowledged_reclaims_the_stream ... ok
+test v1::streams::locked::tests::small_writes_add_up_without_a_new_ticket ... ok
+test v1::streams::locked::tests::one_supply_fills_the_packet_from_matching_segments ... ok
+test v1::streams::locked::tests::stop_sending_opens_a_peer_bidirectional_stream ... ok
+test v1::streams::locked::tests::stream_waiters::a_larger_max_streams_wakes_those_who_wait_to_open_with_the_sets_lock_let_go ... ok
+test v1::streams::locked::tests::stream_waiters::dropping_cancelled_open_waiter_removes_waker_immediately ... ok
+test v1::streams::locked::tests::stream_waiters::on_max_streams_wakes_only_up_to_granted_credit_in_fifo_order ... ok
+test v1::streams::locked::tests::stream_waiters::dropping_woken_waiter_before_repolling_passes_wake_to_next_waiter ... ok
+test v1::streams::locked::tests::stream_waiters::repolling_same_waiter_replaces_waker_without_duplicating ... ok
+test v1::streams::locked::tests::the_fin_goes_alone_and_its_acknowledgment_ends_the_sending_part ... ok
+test v1::streams::locked::tests::the_parts_of_peer_streams_start_with_their_limits ... ok
+test v1::streams::locked::tests::the_peers_parameters_of_this_handshake_raise_the_limits ... ok
+test v1::streams::locked::tests::the_count_stops_after_64_pieces ... ok
+test v1::streams::locked::tests::the_next_stream_frame_has_room_for_its_offset_and_one_byte ... ok
+test v1::streams::locked::tests::writing_the_stop_sending_of_an_ended_stream_with_a_gap_reclaims_it ... ok
+test v1::streams::owned::tests::a_reclaimed_stream_keeps_its_last_results_for_its_holders ... ok
+test v1::streams::owned::tests::a_late_ack_removes_only_one_owned_retransmission ... ok
+test v1::streams::owned::tests::a_result_wakes_the_other_write_of_its_task ... ok
+test v1::streams::owned::tests::a_stopped_stream_keeps_no_waker_of_its_waiting_write ... ok
+test v1::streams::owned::tests::a_stop_sending_written_is_let_go_and_not_withdrawn ... ok
+test v1::streams::owned::tests::a_stream_frame_of_the_peer_is_accepted_and_read_through_the_set ... ok
+test v1::streams::owned::tests::a_stream_whose_credentials_came_back_before_it_was_done_is_not_kept ... ok
+test v1::streams::owned::tests::a_reset_withdraws_the_data_intent_and_publishes_its_frame ... ok
+test v1::streams::owned::tests::a_write_at_the_stream_limit_waits_for_max_stream_data ... ok
+test v1::streams::owned::tests::a_write_publishes_its_intent_and_a_partial_frame_resizes_it ... ok
+test v1::streams::owned::tests::a_write_registers_nothing_once_its_stream_ended ... ok
+test v1::streams::owned::tests::a_write_without_connection_credit_waits_for_max_data ... ok
+test v1::streams::owned::tests::accept_waiters_are_woken_fifo_one_a_stream_and_a_cancelled_one_passes_on ... ok
+test v1::streams::owned::tests::a_write_tried_again_waits_once ... ok
+test v1::streams::locked::application::tests::the_application_and_the_driver_take_the_locks_without_deadlock ... ok
+test v1::streams::owned::tests::acknowledged::a_reclaimed_stream_keeps_its_reliable_size ... ok
+test v1::streams::owned::tests::an_ended_stream_keeps_no_waker_of_its_waiting_write ... ok
+test v1::streams::owned::tests::acknowledged::the_end_of_the_layer_ends_the_waits_of_every_stream ... ok
+test v1::streams::owned::tests::default_config_sets_congestion_scaled_send_buffer_limit ... ok
+test v1::streams::owned::tests::an_intent_the_strategy_ends_is_withdrawn_and_published_again ... ok
+test v1::streams::owned::tests::data_beyond_the_connection_limit_is_a_flow_control_error ... ok
+test v1::streams::owned::tests::an_unchanged_queue_only_keeps_a_matching_data_intent ... ok
+test v1::streams::owned::tests::ends::a_copy_abandons_the_read_another_waits_for ... ok
+test v1::streams::owned::tests::ends::a_dropped_accept_leaves_its_stream_to_the_next ... ok
+test v1::streams::owned::tests::ends::a_handle_is_shared_as_its_entry_allows ... ok
+test v1::streams::owned::tests::ends::a_reader_stops_and_abandons_reading ... ok
+test v1::streams::owned::tests::ends::a_handle_tells_its_stream_id_once_its_stream_was_reset_or_reclaimed ... ok
+test v1::streams::owned::tests::ends::a_servers_reader_tells_of_zero_rtt_data_also_after_the_layer ... ok
+test v1::streams::owned::tests::ends::a_try_to_open_fails_at_the_peers_limit_and_reports_it ... ok
+test v1::streams::owned::tests::ends::an_accepted_reader_reads_its_stream_and_gives_it_back_when_dropped ... ok
+test v1::streams::owned::tests::ends::an_accepted_writer_writes_closes_and_gives_up_when_dropped ... ok
+test v1::streams::owned::tests::ends::the_end_of_the_layer_ends_an_accept_and_a_read ... ok
+test v1::streams::owned::tests::ends::the_last_copy_of_each_part_gives_it_up ... ok
+test v1::streams::owned::tests::ends::an_open_waits_for_the_peers_limit_and_one_dropped_leaves_it_to_the_next ... ok
+test v1::streams::owned::tests::every_writer_of_a_stream_that_waits_for_shared_credit_is_woken ... ok
+test v1::streams::owned::tests::extension_resets::the_peers_parameters_of_this_handshake_allow_the_kinds_reset ... ok
+test v1::streams::owned::tests::once_its_credential_is_back_a_part_is_forgotten - should panic ... ok
+test v1::streams::owned::tests::open_waiters_are_woken_fifo_up_to_credit_and_cancelled_waiters_are_removed ... ok
+test v1::streams::owned::tests::send_buffer_limit::a_larger_congestion_window_raises_the_limit_and_wakes_the_writer_held_back ... ok
+test v1::streams::owned::tests::send_buffer_budget_wakes_blocked_writer_on_reset_and_stop_sending ... ok
+test v1::streams::owned::tests::send_buffer_limit::fixed_and_unbounded_limits_ignore_the_congestion_window ... ok
+test v1::streams::owned::tests::send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frames ... ok
+test v1::streams::owned::tests::send_buffer_limit::a_smaller_congestion_window_holds_writers_until_acks_bring_use_below_the_limit ... ok
+test v1::streams::owned::tests::streams_a_higher_one_opened_are_accepted_first_with_their_parts ... ok
+test v1::streams::owned::tests::send_buffer_limit::writes_of_one_byte_fill_the_limit_by_what_they_take ... ok
+test v1::streams::owned::tests::the_end_of_the_layer_ends_every_wait_and_withdraws_nothing_more ... ok
+test v1::streams::owned::tests::the_end_of_a_stream_wakes_a_write_waiting_for_its_own_limit ... ok
+test v1::streams::owned::tests::the_end_of_the_layer_withdraws_the_intents_of_the_set ... ok
+test v1::streams::owned::tests::writes_add_to_the_ready_length_through_the_same_ticket ... ok
+test v1::streams::owned::tests::the_peers_parameters_of_this_handshake_raise_the_limits ... ok
+test v1::streams::owner::notices::tests::missing_publisher_preserves_live_feedback_and_wakes_only_once_at_end ... ok
+test v1::streams::owned::tests::writing_the_stop_sending_of_an_ended_stream_with_a_gap_reclaims_it ... ok
+test v1::streams::owner::notices::tests::notices_use_the_activation_identity_and_precede_a_normal_end ... ok
+test v1::streams::owner::notices::tests::panic_bypasses_outstanding_feedback_even_when_the_publisher_survives ... ok
+test v1::streams::owner::notices::tests::returning_credentials_wakes_the_latest_owner_outside_the_lock_until_rejection ... ok
+test v1::streams::send::tests::each_intent_names_its_frame_source_and_room ... ok
+test v1::streams::send::tests::stream_data_ranks_by_urgency_and_stays_after_writing ... ok
+test v1::streams::owner::notices::tests::unwinding_end_hook_keeps_the_first_reason_for_cleanup ... ok
+test v1::streams::send::tests::the_least_room_of_stream_data_is_one_byte_of_it ... ok
+test v1::streams::send_buffer_limit::tests::defaults_follow_twice_the_window_from_32_kib_to_64_mib ... ok
+test v1::streams::send_buffer_limit::tests::limit_for_keeps_the_scaled_window_between_floor_and_ceiling ... ok
+test v1::streams::send_buffer_limit::tests::limit_for_saturates_an_overflowing_product_at_the_ceiling ... ok
+test v1::streams::send_buffer_limit::tests::new_rejects_a_floor_above_the_ceiling ... ok
+test v1::streams::send_buffer_limit::tests::new_takes_a_floor_equal_to_the_ceiling ... ok
+test v1::streams::send_buffer_limit::tests::the_budget_starts_at_the_floor_and_follows_only_a_scaled_limit ... ok
+test v1::streams::test_resets::tests::version_1_alone_resets_as_rfc_9000 ... ok
+test v1::tests::a_generation_derives_the_next_as_its_secret_does ... ok
+test v1::tests::a_promotion_after_the_peer_updated_moves_the_send_generation_too ... ok
+test v1::tests::a_promotion_after_this_side_initiated_keeps_the_send_generation ... ok
+test v1::tests::a_server_gets_one_rtt_keys_in_two_halves ... ok
+test v1::tests::anti_amplification_factor_is_one_to_three ... ok
+test v1::tests::credit_growth_wakes_the_waiters_once ... ok
+test v1::tests::draining_keeps_a_closing_end_time ... ok
+test v1::tests::credit_is_received_times_factor_less_sent ... ok
+test v1::tests::handshake_keys_that_never_came_are_discarded_on_close ... ok
+test v1::tests::idle_timeout_is_the_smaller_advertised_and_at_least_three_ptos ... ok
+test v1::tests::idle_timer_does_not_move_back_for_a_packet_that_arrived_earlier ... ok
+test v1::tests::idle_timer_restarts_on_the_first_ack_eliciting_send_only ... ok
+test v1::tests::peer_parameters_are_remembered_then_known ... ok
+test v1::tests::one_rtt_keys_without_a_receiving_half_are_discarded_on_close ... ok
+test v1::tests::initial_keys_lose_the_sending_half_then_go ... ok
+test v1::tests::peer_parameters_without_remembered_ones_are_known_once_received ... ok
+test v1::tests::recovery::app_limited_counts_a_datagram_of_the_size_told ... ok
+test v1::tests::recovery::app_limited_is_entered_when_a_datagram_fits_everywhere ... ok
+test v1::tests::recovery::app_limited_is_left_when_the_window_cannot_take_another_datagram ... ok
+test v1::tests::recovery::app_limited_is_not_cleared_by_an_entry_that_falls_short ... ok
+test v1::streams::owned::tests::none_send_buffer_budget_imposes_no_local_cap ... ok
+test v1::tests::recovery::app_limited_is_not_entered_when_the_window_or_the_credit_is_short ... ok
+test v1::tests::recovery::the_allowance_tells_nothing_in_flight_by_the_bytes_in_flight ... ok
+test v1::tests::recovery::the_size_in_use_is_what_the_datagram_limits_give ... ok
+test v1::tests::recovery::the_window_left_is_none_once_probes_went_past_it ... ok
+test v1::tests::zero_rtt_receive_keys_retire_once ... ok
+test v1::tests::zero_rtt_receive_keys_refused_stay_refused ... ok
+test v1::tests::zero_rtt_send_keys_close_only_when_offered ... ok
+test v1::version_negotiation::tests::a_packet_listing_version_1_is_dropped ... ok
+test v1::version_negotiation::tests::a_packet_after_one_from_the_server_is_dropped ... ok
+test v1::version_negotiation::tests::a_packet_that_does_not_echo_the_first_destination_is_dropped ... ok
+test v1::version_negotiation::tests::an_empty_list_is_dropped ... ok
+test v1::zero_rtt_rejection::tests::a_range_starting_below_the_first_packet_after_the_rejection_acknowledges_0_rtt ... ok
+test v1::version_negotiation::tests::a_valid_packet_gives_the_versions_in_order ... ok
+
+test result: ok. 692 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/continued_driver.rs (target/debug/build/sakuya_connection/e20e12f7ab57c4a3/out/continued_driver-e20e12f7ab57c4a3)
+
+running 13 tests
+test one_native_client_accepts_both_stream_implementations ... ok
+test in_flight::the_idle_deadline_set_before_selection_still_ends_the_connection ... ok
+test in_flight::the_original_held_batch_finishes_once_and_the_receiver_wakes_for_the_peer ... ok
+test shared::abandoning_the_unstarted_handshake_reports_the_real_cause ... ok
+test shared::a_panicking_operation_wakes_the_selected_sets_waiter_and_the_shared_handle ... ok
+test a_direct_client_selects_owned_streams_and_receives_the_servers_first_stream ... ok
+test shared::a_shared_handle_can_close_at_the_selection_before_any_streams_exist ... ok
+test shared::dropping_the_shared_owner_during_handshake_wakes_both_waits ... ok
+test shared::application::closing_from_the_original_handle_finishes_the_shared_driver ... ok
+test shared::application::clones_exchange_stream_credentials_and_driver_drop_ends_all_access ... ok
+test shared::application::max_streams_starts_the_selected_set_before_the_first_open ... ok
+test shared::the_same_stream_id_on_a_new_connection_does_not_authorize_old_credentials ... ok
+test shared::the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/handshake.rs (target/debug/build/sakuya_connection/adc4bdfd5d26baeb/out/handshake-adc4bdfd5d26baeb)
+
+running 61 tests
+test authority::a_stopped_wait_follows_the_driver_and_survives_task_replacement ... ok
+test authority::abandoning_before_the_first_poll_ends_the_unsent_client ... ok
+test authority::an_already_recorded_close_stops_access_and_wins_over_abandonment ... ok
+test authority::a_handshake_given_up_while_it_is_kept_ends_the_unsent_client ... ok
+test authority::the_initial_receiver_can_grow_but_never_shrinks ... ok
+test authority::dropping_inside_a_borrow_only_notifies_the_latest_driver_task ... ok
+test authority::the_close_reason_is_that_of_the_own_connection_also_without_its_driver ... ok
+test authority::the_reason_of_a_handshake_given_up_is_there_as_its_task_wakes ... ok
+test driver_ack_timer::a_delayed_ack_expires_at_its_deadline_but_not_after_its_path_ends ... ok
+test authority::transport_alone_leaves_tls_input_to_the_matching_owner ... ok
+test driver_link_ceiling::a_received_datagram_adds_credit_only_on_its_own_link ... ok
+test driver_link_ceiling::a_link_ceiling_notification_wakes_only_its_own_call ... ok
+test layer_close::a_layer_of_the_connection_closes_it ... ok
+test authority::cancelling_a_borrow_preserves_tls_and_only_the_client_keeps_reading_after_completion ... ok
+test layer_call::a_stored_accept_takes_a_stream_of_the_peer_and_its_reader_reads_it ... ok
+test driver_panic::a_panic_in_the_clients_poll_ends_every_wait_on_its_streams ... ok
+test negotiation::a_connection_dropped_before_its_first_poll_records_nothing ... ok
+test negotiation::a_client_refuses_a_preferred_address_of_a_server_without_a_connection_id ... ok
+test negotiation::a_client_and_a_server_complete_and_confirm_the_handshake ... ok
+test layer_close::a_layer_that_was_replaced_does_not_close_the_connection ... ok
+test negotiation::a_server_that_read_its_first_flight_first_records_the_packets_it_read ... ok
+test negotiation::a_server_whose_issuer_gives_no_token_sends_none ... ok
+test negotiation::once_confirmed_a_server_gives_one_token_and_its_client_keeps_it ... ok
+test open_waiters::a_woken_accept_that_is_dropped_wakes_the_next ... ok
+test open_waiters::cancelling_an_accept_removes_only_its_own_registration ... ok
+test open_waiters::dropping_open_bi_future_releases_its_waker_before_limit_grows ... ok
+test reaction_panic::a_reaction_panics_in_a_cell ... ok
+test reaction_panic::a_reaction_panics_in_a_lock_refused_once_poisoned ... ok
+test reaction_panic::a_reaction_panics_in_a_lock_taken_though_poisoned ... ok
+test reaction_panic::a_reaction_panics_with_both_ends_of_streams_made ... ok
+test negotiation::a_server_without_early_data_revokes_its_first_registration_with_its_initial_keys ... ok
+test reaction_panic::an_operation_panics ... ok
+test reaction_panic::leaving_the_driver_panics_with_both_ends_of_a_stream_made ... ok
+test retransmitted_flights::a_client_whose_first_initial_datagram_is_lost_sends_its_hello_again_and_the_handshake_completes ... ok
+test retransmitted_flights::both_probe_datagrams_of_a_client_carry_its_hello_and_the_second_completes_the_handshake ... ok
+test retransmitted_flights::every_initial_packet_of_a_client_carries_the_token_it_started_with ... ok
+test retransmitted_flights::a_server_that_receives_its_clients_hello_again_sends_its_own_again_at_once ... ok
+test retransmitted_flights::a_servers_second_probe_carries_its_initial_and_handshake_crypto_data_again ... ok
+test streams::a_client_and_a_server_exchange_a_request_and_its_answer_on_a_stream ... ok
+test streams::a_done_stream_whose_handles_are_held_gives_its_last_results ... ok
+test streams::a_stream_is_given_up_once_the_last_of_its_shared_writers_is_dropped ... ok
+test streams::a_server_sends_past_the_anti_amplification_limit_once_the_handshake_validates_the_client ... ok
+test streams::measure_exchanges_on_the_default_stream_set ... ignored, a measurement, run by hand
+test streams::both_sides_give_the_states_of_a_streams_parts_and_the_data_moved ... ok
+test streams::reading_is_given_up_once_the_last_of_the_shared_readers_is_dropped ... ok
+test streams::a_client_opens_more_streams_than_first_granted_as_the_server_reclaims_finished_ones ... ok
+test streams::small_writes_go_in_full_datagrams_while_the_window_is_short ... ok
+test streams::stream_data_packet_sent_events_only_cover_accepted_prefix_and_skip_cancelled_tail ... ok
+test teardown::a_dropped_wait_of_a_handshake_takes_its_waker_along ... ok
+test teardown::a_waker_of_a_dropped_tree_can_lock_the_connection ... ok
+test teardown::a_wait_keeps_the_waker_of_its_last_poll_only ... ok
+test teardown::a_dropped_wait_of_an_established_connection_takes_its_waker_along ... ok
+test teardown::a_waker_of_a_dropped_tree_finds_the_driver_dropped ... ok
+test teardown::a_waker_of_a_dropped_tree_finds_the_first_reason ... ok
+test streams::answers_waiting_for_connection_credit_leave_no_waker_once_the_client_stops_them ... ok
+test termination::a_client_that_fails_to_verify_the_server_closes_with_the_alert ... ok
+test termination::a_client_that_only_closes_discards_its_receiving_halves_when_its_closing_period_ends ... ok
+test teardown::a_waker_of_a_dropped_tree_finds_the_rejection_that_ended_its_layer ... ok
+test teardown::a_waker_of_a_tree_dropped_after_a_panic_finds_the_panic ... ok
+test termination::a_client_whose_link_ends_reports_the_end_everywhere_and_sends_nothing_more ... ok
+test termination::an_application_close_is_an_event_on_both_sides ... ok
+
+test result: ok. 60 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.50s
+
+     Running tests/handshake_connection_ids.rs (target/debug/build/sakuya_connection/d67956de1f185cf0/out/handshake_connection_ids-d67956de1f185cf0)
+
+running 2 tests
+test driver_connection_ids::a_client_omits_a_configured_preferred_address ... ok
+test driver_connection_ids::a_server_prepares_its_preferred_address_with_a_new_registered_id ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/handshake_crypto.rs (target/debug/build/sakuya_connection/bdde5fc7f1115830/out/handshake_crypto-bdde5fc7f1115830)
+
+running 5 tests
+test crypto_bridge::authenticated_initial::owned_input::the_native_receiver_takes_its_held_initial_once ... ok
+test crypto_bridge::authenticated_initial::installing_handshake_keys_wakes_the_path_with_a_held_packet ... ok
+test crypto_bridge::authenticated_initial::the_native_driver_opens_dispatches_and_records_an_initial_once ... ok
+test crypto_bridge::crypto_capture_preserves_levels_and_offsets_across_driver_deliveries ... ok
+test crypto_bridge::authenticated_initial::both_sides::native_client_and_server_complete_their_handshake_through_the_crypto_bridge ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/handshake_driver.rs (target/debug/build/sakuya_connection/00c11bf33967e54c/out/handshake_driver-00c11bf33967e54c)
+
+running 22 tests
+test driver_client_hello::a_closing_client_link_seals_one_initial_datagram ... ok
+test driver_client_hello::an_application_close_ends_the_client_before_its_first_flight ... ok
+test driver_client_early_discard::client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server_finished ... ok
+test driver_client_hello::handover::a_pre_retry_receipt_stays_stale_after_the_handshake_ends ... ok
+test driver_client_hello::handover::a_post_retry_receipt_records_the_accepted_prefix_after_the_handshake_ends ... ok
+test driver_client_hello::handover::handover_after_retry_marks_acceptance_without_recording_stale_packets ... ok
+test driver_client_hello::handover::handover_drops_a_batch_sealed_before_retry_without_sending ... ok
+test driver_client_hello::handover::handover_discards_initial_datagrams_after_the_keys_are_discarded ... ok
+test driver_client_hello::rebuilding_the_initial_path_does_not_offer_the_original_destination_again ... ok
+test driver_client_hello::the_native_client_takes_only_its_first_valid_retry ... ok
+test driver_client_hello::handover::handover_leaves_the_sealed_batch_intact_on_a_draining_path ... ok
+test driver_part::stream_set::the_established_stream_set_updates_the_peers_bidirectional_limit ... ok
+test driver_part::stream_set::the_established_stream_set_uses_the_peers_bidirectional_limit ... ok
+test driver_part::stream_set::the_first_open_uses_the_limit_received_after_layer_creation ... ok
+test driver_part::the_driver_builds_version_1_from_its_part_arguments ... ok
+test driver_part::the_driver_tracks_the_identity_of_an_established_layer_across_rebuild ... ok
+test driver_part::the_root_transfers_its_first_close_reason_to_the_retained_handle_state ... ok
+test driver_start::abandoning_the_initial_path_start_releases_just_its_receiver ... ok
+test driver_client_hello::the_native_client_writes_its_first_hello_and_sends_its_first_local_id ... ok
+test driver_client_hello::closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto ... ok
+test driver_start::the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_path ... ok
+test driver_server_hello::the_native_server_writes_its_first_hello_from_the_read_client_flight ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/handshake_locked_streams.rs (target/debug/build/sakuya_connection/1526f1b4a626127f/out/handshake_locked_streams-1526f1b4a626127f)
+
+running 18 tests
+test composition_hygiene::composition_handles_target_shadowing_generic_choices_and_leading_colon_path ... ok
+test driver_panic::a_panic_in_the_clients_poll_ends_every_wait_on_its_streams ... ok
+test locked_streams::a_client_and_a_server_exchange_a_request_and_its_answer_with_a_shared_reader ... ok
+test layer_call::a_stored_accept_takes_a_stream_of_the_peer_and_its_reader_reads_it ... ok
+test locked_streams::a_client_and_a_server_exchange_a_request_and_its_answer_through_the_connection ... ok
+test locked_streams::measure_exchanges_on_the_locked_stream_set ... ignored, a measurement, run by hand
+test locked_streams::cancelling_one_accept_leaves_the_other_registered ... ok
+test locked_streams::switching_back_to_an_active_link_path_does_not_revive_its_ping ... ok
+test open_waiters::a_woken_accept_that_is_dropped_wakes_the_next ... ok
+test locked_streams::a_stream_intent_the_strategy_ends_is_published_again_and_its_data_arrives ... ok
+test open_waiters::cancelling_an_accept_removes_only_its_own_registration ... ok
+test open_waiters::dropping_open_bi_future_releases_its_waker_before_limit_grows ... ok
+test reaction_panic::a_reaction_panics_in_a_cell ... ok
+test reaction_panic::a_reaction_panics_in_a_lock_refused_once_poisoned ... ok
+test reaction_panic::a_reaction_panics_in_a_lock_taken_though_poisoned ... ok
+test reaction_panic::an_operation_panics ... ok
+test reaction_panic::a_reaction_panics_with_both_ends_of_streams_made ... ok
+test reaction_panic::leaving_the_driver_panics_with_both_ends_of_a_stream_made ... ok
+
+test result: ok. 17 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/handshake_recovery.rs (target/debug/build/sakuya_connection/f1900230bad61a59/out/handshake_recovery-f1900230bad61a59)
+
+running 42 tests
+test driver_recovery::accepted_datagrams::a_partial_send_receipt_records_only_the_accepted_initial_datagram ... ok
+test driver_recovery::accepted_datagrams::a_pending_send_settles_after_the_open_node_ends_without_rearming_idle ... ok
+test driver_recovery::accepted_datagrams::a_batch_given_up_after_open_ends_still_records_the_unsent_packet ... ok
+test driver_recovery::accepted_datagrams::the_native_sender_waits_for_the_link_and_settles_each_batch_prefix ... ok
+test driver_recovery::adding_recovery_twice_to_one_link_path_creates_only_once ... ok
+test driver_recovery::availability::a_silent_close_below_the_minimum_ends_the_connection_without_a_close ... ok
+test driver_recovery::availability::a_recovered_datagram_ceiling_cancels_the_wait_on_the_same_link ... ok
+test driver_recovery::availability::a_replacement_below_the_minimum_keeps_the_original_deadline ... ok
+test driver_recovery::close_roles::a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos ... ok
+test driver_recovery::close_roles::a_queued_local_id_deadline_after_close_only_rearms_the_destination_timer ... ok
+test driver_recovery::availability::an_unreplaced_link_ends_the_connection_at_the_policy_deadline ... ok
+test driver_recovery::availability::an_active_replacement_cancels_the_pending_timeout ... ok
+test driver_recovery::close_roles::closing_disarms_the_pending_local_id_deadline ... ok
+test driver_recovery::link_admission::the_native_migration_policy_adds_a_candidate_without_switching_the_active_path ... ok
+test driver_recovery::discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge ... ok
+test driver_recovery::native_ack::ending_a_link_after_open_ends_still_releases_its_ecn_credit ... ok
+test driver_recovery::native_ack::an_ack_from_another_link_settles_only_the_acknowledged_send_record ... ok
+test driver_recovery::one_connection_factory_creates_recovery_once_for_each_link_path ... ok
+test driver_recovery::peer_timers::known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links ... ok
+test driver_recovery::planner_wake::a_pacing_refill_wakes_its_link_path_planner ... ok
+test driver_recovery::planner_wake::a_pmtu_deadline_wakes_its_link_path_planner ... ok
+test driver_recovery::send_conditions::datagram_conditions_use_the_current_links_credit_and_recovery ... ok
+test driver_recovery::send_recovery::a_fill_loan_lends_an_extension_writer_its_own_path_and_another_at_once ... ok
+test driver_recovery::send_recovery::additional_paths_never_start_the_handshake_packet_number_spaces ... ok
+test driver_recovery::send_recovery::an_ack_on_a_different_logical_path_settles_only_the_target_packet_zero ... ok
+test driver_recovery::send_recovery::availability::a_shared_link_loses_its_candidate_before_the_last_active_recovery ... ok
+test driver_recovery::send_recovery::availability::the_last_usable_link_ends_while_another_path_is_below_the_minimum ... ok
+test driver_recovery::send_recovery::only_the_first_link_inherits_validation_before_the_initial_path_exists ... ok
+test driver_recovery::send_recovery::reservations::a_conflict_on_the_second_target_revokes_both_installations ... ok
+test driver_recovery::send_recovery::reservations::a_later_close_revokes_installation_and_preparation_before_the_driver_edits_the_tree ... ok
+test driver_recovery::send_recovery::reservations::abandoning_one_pending_target_preserves_the_other ... ok
+test driver_recovery::send_recovery::reservations::an_earlier_preparation_request_installs_the_strategy_only_once ... ok
+test driver_recovery::send_recovery::reservations::disclosures_carried_on_another_path_target_the_persistent_entry ... ok
+test driver_recovery::send_recovery::reservations::early_peer_ids_are_installed_once_then_inherited_by_the_prepared_path ... ok
+test driver_recovery::send_recovery::reservations::immediate_and_deferred_id_changes_wake_only_the_target_paths_planners ... ok
+test driver_recovery::send_recovery::the_sender_holds_ecn_only_for_another_link_on_its_logical_path ... ok
+test driver_recovery::send_recovery::reset_on_a_draining_logical_path_checks_the_other_logical_paths ... ok
+test driver_recovery::send_recovery::the_sender_measures_its_own_recovery_and_passes_peers_in_tree_order ... ok
+test driver_recovery::zero_rtt_retirement::a_first_one_rtt_packet_after_open_ends_does_not_start_retirement ... ok
+test driver_recovery::zero_rtt_retirement::ending_open_preserves_the_existing_zero_rtt_retirement_deadline ... ok
+test driver_recovery::timed_loss::the_loss_timer_returns_sent_crypto_after_the_time_threshold ... ok
+test driver_recovery::zero_rtt_retirement::the_server_keeps_zero_rtt_receive_keys_for_three_ptos_once ... ok
+
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/handshake_recovery_probe_timeout.rs (target/debug/build/sakuya_connection/4732b0518f10d098/out/handshake_recovery_probe_timeout-4732b0518f10d098)
+
+running 3 tests
+test driver_recovery::probe_timeout::a_queued_probe_timeout_rechecks_the_deadline_after_receive ... ok
+test driver_recovery::probe_timeout::zero_rtt_rejection::rejecting_early_data_clears_only_its_records_and_keeps_pto_backoff ... ok
+test driver_recovery::probe_timeout::zero_rtt_in_flight::zero_rtt_in_flight_leaves_the_anti_deadlock_timeout_armed ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/handshake_types.rs (target/debug/build/sakuya_connection/ef013a6478694cf0/out/handshake_types-ef013a6478694cf0)
+
+running 2 tests
+test both_roles_accept_a_start_value_without_step_interfaces ... ok
+test external::the_owner_exchanges_authenticated_crypto_and_receives_a_ticket ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/kind.rs (target/debug/build/sakuya_connection/040e6ae5929c0ab8/out/kind-040e6ae5929c0ab8)
+
+running 57 tests
+test a_logical_path_is_added_and_ended_by_key ... ok
+test a_link_path_over_a_new_link_of_the_same_logical_path_builds_another_entry ... ok
+test a_link_path_adds_and_ends_its_recovery_layer ... ok
+test a_queued_release_keeps_the_entry_if_a_link_path_is_added_again ... ok
+test a_retention_starts_with_the_peers_error_code_once_per_logical_path ... ok
+test a_recovery_layer_moves_between_the_link_paths_of_one_logical_path ... ok
+test a_second_link_path_over_the_same_link_builds_no_entry_and_drops_its_clone ... ok
+test adding_a_link_path_with_an_occupied_key_is_ignored ... ok
+test adding_a_link_path_without_its_logical_path_is_ignored ... ok
+test adding_a_second_active_link_path_is_ignored_without_building_an_entry ... ok
+test adding_an_established_layer_after_ending_the_connection_panics - should panic ... ok
+test adding_a_logical_path_with_an_occupied_key_panics - should panic ... ok
+test adding_an_established_layer_twice_panics - should panic ... ok
+test adding_recovery_for_a_missing_link_path_is_ignored ... ok
+test adding_recovery_to_a_link_path_with_recovery_is_idempotent ... ok
+test an_entry_is_built_with_the_first_link_path_over_its_link_and_takes_the_clone ... ok
+test ending_a_logical_path_ends_its_link_paths_and_a_last_entry_after_them ... ok
+test ending_missing_paths_preserves_the_live_paths_and_entries ... ok
+test ending_the_connection_ends_every_node_from_the_bottom_up_and_the_driver ... ok
+test ending_recovery_twice_ends_only_one_layer ... ok
+test moving_recovery_to_a_link_path_of_another_logical_path_panics - should panic ... ok
+test moving_recovery_to_a_path_with_its_own_recovery_panics - should panic ... ok
+test moving_recovery_again_from_the_same_link_path_panics - should panic ... ok
+test path_validation::adding_path_validation_to_nonexistent_link_path_panics - should panic ... ok
+test path_validation::a_link_path_adds_and_ends_its_path_validation ... ok
+test path_validation::adding_path_validation_twice_builds_only_one_node ... ok
+test path_validation::ended_this_batch_and_driver_dropped_ignore_path_validation_requests ... ok
+test path_validation::closing_or_draining_cancels_a_queued_path_validation_add ... ok
+test path_validation::ending_path_validation_on_nonexistent_link_path_panics - should panic ... ok
+test path_validation::ending_path_validation_twice_ends_only_one_node ... ok
+test phases::closing_between_the_initial_path_and_its_link_drops_the_link_start ... ok
+test phases::a_queued_link_path_cannot_start_after_closing_or_draining ... ok
+test phases::closing_or_draining_cancels_a_queued_recovery_start_on_a_live_link_path ... ok
+test phases::confirmation_keeps_the_established_layer_and_closing_keeps_the_paths ... ok
+test phases::draining_during_the_handshake_supersedes_the_rest_of_the_batch ... ok
+test request_delivery::all_three_handlers_accept_the_driver_dropped_reason ... ok
+test request_delivery::a_path_without_its_send_side_takes_no_link_path ... ok
+test request_delivery::adding_a_link_path_after_ending_the_connection_is_ignored ... ok
+test request_delivery::ending_a_link_path_at_a_nonexistent_logical_path_panics - should panic ... ok
+test request_delivery::ending_recovery_at_a_nonexistent_link_path_panics - should panic ... ok
+test request_delivery::ending_the_connection_cancels_queued_path_creation ... ok
+test request_delivery::ending_a_logical_path_obsoletes_queued_requests_for_its_subtree ... ok
+test request_delivery::expired_reservations_do_not_construct_path_components ... ok
+test request_delivery::ending_the_connection_obsoletes_queued_rebuilds_additions_and_releases ... ok
+test request_delivery::rebuilding_the_established_layer_after_ending_it_panics - should panic ... ok
+test request_delivery::rebuilding_the_established_layer_after_ending_the_connection_panics - should panic ... ok
+test request_delivery::ping_selects_the_active_link_path_of_just_the_requested_path_until_abandonment ... ok
+test reservations::a_reservation_can_end_without_ever_building_its_receiver ... ok
+test reservations::abandonment_cancels_only_the_target_before_the_loan_ends ... ok
+test reservations::conflicting_ids_stop_the_loan_before_later_frames_and_cancel_installation ... ok
+test reservations::a_shared_link_has_one_entry_but_separate_carrier_branches ... ok
+test reservations::closing_does_not_install_strategies_from_the_last_packet ... ok
+test reservations::one_loan_distinguishes_disclosures_and_retirements_by_parent_key ... ok
+test reservations::retirement_feedback_follows_the_target_before_and_after_preparation ... ok
+test the_established_layer_is_added_and_ended_as_closed ... ok
+test the_entry_is_released_after_the_last_link_path_over_it ... ok
+test the_established_layer_is_rebuilt_ending_the_old_as_rejected ... ok
+
+test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/native_handshake.rs (target/debug/build/sakuya_connection/5242e69e9e8b9eca/out/native_handshake-5242e69e9e8b9eca)
+
+running 58 tests
+test ack_planning::the_acknowledgment_keeps_its_new_intent_while_the_shortest_frame_stays_wider ... ok
+test ack_planning::unchanged_ack_intents_do_not_wake_the_sender_and_larger_ones_do ... ok
+test close::a_draining_link_path_drops_the_send_its_link_holds ... ok
+test connection_driver::a_failed_handshake_closes_sends_the_close_and_ends_after_the_closing_period ... ok
+test both_native_connections_complete_a_handshake_without_server_preread ... ok
+test both_native_connections_complete_a_handshake_over_the_link ... ok
+test client_idle_timeout_notifies_the_shared_close_observer ... ok
+test connection_driver::a_panic_after_a_named_operation_wakes_the_driving_future_which_then_ends ... ok
+test connection_driver::a_panic_before_a_named_operation_wakes_the_driving_future_which_then_ends ... ok
+test connection_driver::a_panic_in_an_operation_wakes_the_driving_future_which_then_ends ... ok
+test connection_driver::a_panic_keeps_a_reason_already_recorded ... ok
+test connection_driver::an_application_close_is_applied_before_what_was_received ... ok
+test connection_driver::the_root_ending_hands_the_records_out_and_wakes_waits ... ok
+test connection_driver::dropping_the_driving_future_ends_the_tree_and_keeps_the_records ... ok
+test connection_driver::closing_and_draining_end_with_the_last_link_path ... ok
+test connection_events::a_probe_timeout_reports_recovery_metrics_without_an_ack ... ok
+test connection_events::closing_before_the_first_poll_precedes_processing_the_first_flight ... ok
+test connection_events::dropping_after_first_poll_reports_the_abort_once ... ok
+test connection_events::dropping_before_first_poll_reports_no_connection_events ... ok
+test connection_events::first_poll_reports_start_before_any_packet_events ... ok
+test connection_events::a_sealed_close_keeps_receiving_keys_and_draining_releases_both_halves ... ok
+test connection_events::server_ticket_issue_failure_keeps_connection_open ... ok
+test connection_ids::confirmed_connections_exchange_new_connection_ids_up_to_the_peers_limit ... ok
+test connection_ids::the_handshake_reset_token_is_registered_without_a_preferred_address ... ok
+test connection_events::client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished ... ok
+test datagram_room::the_active_link_path_gives_a_datagrams_frames_its_room ... ok
+test ending_the_last_link_records_its_reason_and_ends_the_connection ... ok
+test handles::a_panic_after_a_close_keeps_the_close_as_the_reason_everywhere ... ok
+test handles::a_panic_after_recording_the_reason_before_reacting_keeps_the_first_reason ... ok
+test handles::a_panic_during_layer_end_keeps_the_layer_end_for_streams ... ok
+test handles::a_panic_ends_the_waits_on_the_handles_and_on_a_stream ... ok
+test handles::a_panic_inside_the_driving_poll_then_drop_keeps_the_link_end_reason ... ok
+test handles::a_panic_wakes_pending_stream_accept_open_and_read ... ok
+test handles::dropping_the_driver_before_handshake_completion_resolves_each_wait_with_the_cause ... ok
+test handles::cancelling_one_wait_leaves_the_handshake_and_the_other_waits_running ... ok
+test handles::closing_through_the_handle_keeps_the_first_reason_and_ends_after_the_closing_period ... ok
+test handles::dropped_waits_for_acknowledgment_leave_no_waker ... ok
+test handles::dropping_the_driving_future_ends_the_waits_as_aborted ... ok
+test handles::the_handles_read_the_handshake_and_the_layer_through_the_driver ... ok
+test handles::dropping_the_shared_driving_future_after_a_panic_wakes_the_handles ... ok
+test handles::the_root_ending_ends_the_waits_with_its_reason ... ok
+test handles::writing_a_stream_wakes_the_driver_and_the_data_goes_out ... ok
+test idle::a_later_deadline_leaves_the_timer_early_and_the_connection_ends_at_the_new_deadline ... ok
+test idle::an_ack_eliciting_send_before_the_restart_rearms_the_timer_at_once ... ok
+test idle::client_does_not_expire_before_three_ptos_when_both_idle_limits_are_smaller ... ok
+test idle::client_expires_at_the_shorter_peer_idle_timeout ... ok
+test idle::server_does_not_expire_before_three_ptos_when_both_idle_limits_are_smaller ... ok
+test idle::server_expires_at_the_shorter_peer_idle_timeout ... ok
+test idle_timeout_notifies_handles_and_releases_the_exporter_before_ending ... ok
+test migration::a_validation_given_up_with_a_late_timer_still_finds_its_fallback ... ok
+test migration::a_failed_active_validation_holds_then_restores_its_fallback ... ok
+test send::a_ceiling_change_closes_a_connection_without_a_viable_path ... ok
+test send::sending_the_first_handshake_packet_retires_initial_state ... ok
+test send::the_native_send_call_writes_the_planned_ack_and_crypto_in_one_initial ... ok
+test send::the_native_send_call_protects_initial_crypto_and_records_link_acceptance ... ok
+test retransmit::a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged ... ok
+test migration::the_second_validation_sees_the_first_migrations_recovery_layer ... ok
+test send::the_sender_records_aead_limit_reached_when_it_cannot_update_its_key ... ok
+
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
+     Running tests/native_preferred_address.rs (target/debug/build/sakuya_connection/3307bde802067b51/out/native_preferred_address-3307bde802067b51)
+
+running 11 tests
+test a_component_can_get_a_link_beside_the_clone_it_borrows ... ok
+test a_different_transport_alternative_is_not_a_preferred_address ... ok
+test a_client_with_a_link_can_submit_directly_only_once_and_only_after_confirmation ... ok
+test a_connect_completing_after_the_abandonment_builds_no_candidate ... ok
+test a_preferred_address_id_with_the_handshake_reset_token_is_ignored ... ok
+test closing_invalidates_pending_attempts_and_new_subscriptions ... ok
+test a_retention_past_what_the_clock_represents_passes_at_once ... ok
+test confirmation_wakes_each_reader_without_initiating_a_connect ... ok
+test no_nonempty_fresh_destination_id_means_no_submission ... ok
+test ended_link_releases_the_slot_and_old_observers_stay_with_the_first_probe ... ok
+test reports_only_an_actual_connection_error_for_an_advertised_target ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/native_receive_path.rs (target/debug/build/sakuya_connection/c69b2db0302bbbc3/out/native_receive_path-c69b2db0302bbbc3)
+
+running 7 tests
+test one_rtt::a_stream_frame_without_an_established_layer_is_only_ignored_when_closing ... ok
+test one_rtt::a_stream_frame_after_the_peer_close_reaches_the_still_present_stream_set ... ok
+test one_rtt::handshake_done_notifies_before_ending_the_handshake ... ok
+test one_rtt::a_peer_close_and_confirmation_in_one_packet_preserve_both_notifications ... ok
+test one_rtt::the_stream_frame_reaches_the_established_stream_set ... ok
+test one_rtt::two_handshake_done_frames_in_one_packet_confirm_only_once ... ok
+test the_receive_call_records_the_routed_initial_once ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/native_send_intent_ending.rs (target/debug/build/sakuya_connection/76c9ecd0d6566f10/out/native_send_intent_ending-76c9ecd0d6566f10)
+
+running 1 test
+test send_intent_ending::a_stream_intent_ended_by_a_role_change_is_published_again ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/native_v1_close.rs (target/debug/build/sakuya_connection/063a1293c890717f/out/native_v1_close-063a1293c890717f)
+
+running 35 tests
+test handles::a_close_asked_for_once_another_reason_is_written_is_dropped ... ok
+test handles::a_close_asked_for_is_the_reason_though_the_driver_is_dropped_before_it_is_applied ... ok
+test handles::a_close_of_this_side_closes_the_link_paths_and_ends_the_connection_after_them ... ok
+test handles::a_connection_dropped_before_its_first_poll_ends_aborted ... ok
+test draining_claims::a_draining_server_claims_same_scid_and_local_cid_but_discards_foreign_scid_initials ... ok
+test handles::a_close_the_application_asks_for_wakes_the_connection_and_closes_it ... ok
+test handles::a_connection_dropped_with_no_reason_recorded_ends_aborted ... ok
+test handles::handshake_abandonment_ends_only_an_unsent_client_immediately ... ok
+test handles::a_link_that_ends_while_the_connection_closes_keeps_the_first_reason ... ok
+test handles::the_connection_handle_gives_the_close_of_a_client_that_ended_at_once ... ok
+test handles::the_end_of_one_link_ends_its_link_paths_and_the_connection_goes_on ... ok
+test handles::the_end_of_the_active_link_leaves_the_candidate_and_the_connection_open ... ok
+test handles::the_end_of_the_last_link_ends_the_connection_at_once_with_nothing_sent ... ok
+test packets::a_client_drops_an_initial_packet_with_a_token ... ok
+test packets::a_client_whose_link_accepted_a_datagram_closes_and_sends_its_close_packet ... ok
+test packets::a_client_whose_link_accepted_no_datagram_ends_at_once_with_nothing_sent ... ok
+test packets::a_close_asked_for_before_the_first_flight_is_received_is_taken_in_first ... ok
+test handles::the_connection_handle_gives_the_idle_timeout_of_a_connection_that_ended_at_once ... ok
+test handles::closing_outlasts_the_idle_deadline_armed_by_the_client_hello ... ok
+test packets::a_connection_close_from_the_peer_drains_the_link_paths ... ok
+test packets::a_draining_link_path_drops_the_send_its_link_holds ... ok
+test packets::a_draining_link_path_seals_nothing ... ok
+test packets::a_frame_the_packet_type_cannot_carry_ends_the_connection ... ok
+test packets::a_closing_link_path_answers_the_first_second_fourth_and_eighth_datagram ... ok
+test packets::a_server_connection_starts_with_live_initial_keys_and_an_active_link_path ... ok
+test packets::a_server_closing_before_it_knows_the_client_s_connection_id_seals_once_it_does ... ok
+test packets::a_server_closing_in_the_handshake_sends_its_close_in_initial_and_handshake_packets ... ok
+test packets::a_server_drops_a_long_header_from_another_attempts_source_connection_id ... ok
+test packets::a_short_header_after_a_close_before_the_handshake_is_not_held ... ok
+test packets::key_retirement::a_connection_closing_before_its_keys_went_keeps_its_first_registration ... ok
+test packets::key_retirement::draining_after_a_local_close_reports_both_initial_key_directions_once ... ok
+test packets::close_packet_sent_events_wait_for_acceptance_and_skip_rejected_copies ... ok
+test packets::every_closing_link_path_seals_its_own_close_packet_before_the_keys_lose_their_sending_half ... ok
+test packets::reserved_bits_set_end_the_connection ... ok
+test packets::the_anti_amplification_limit_holds_back_a_resend_of_the_close_packet ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/native_v1_fill.rs (target/debug/build/sakuya_connection/0c7e8348f71b53b0/out/native_v1_fill-0c7e8348f71b53b0)
+
+running 6 tests
+test content_that_does_not_hold_its_place_and_writes_nothing_in_the_last_position_lets_the_next_try_it ... ok
+test content_that_does_not_hold_its_place_and_does_not_fit_is_passed_over ... ok
+test content_that_does_not_hold_its_place_and_writes_nothing_is_passed_over ... ok
+test content_that_holds_its_place_and_writes_nothing_ends_the_datagram ... ok
+test content_that_holds_its_place_and_does_not_fit_ends_the_datagram ... ok
+test content_that_holds_its_place_and_writes_nothing_in_the_last_position_ends_the_datagram ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/native_v1_first_flight.rs (target/debug/build/sakuya_connection/e1cb4200050683a5/out/native_v1_first_flight-e1cb4200050683a5)
+
+running 65 tests
+test preread::cancelling_read_first_flight_preserves_remaining_and_later_datagrams ... ok
+test preread::completing_read_first_flight_puts_unread_batched_datagrams_back ... ok
+test preread::an_ordered_reader_keeps_its_prefix_and_buffered_tail_across_cancellation ... ok
+test preread::a_recognizer_can_decline_packet_decoding_after_the_identity_check ... ok
+test preread::reading_the_first_flight_ends_at_a_frame_an_initial_packet_cannot_carry ... ok
+test preread::forged_long_headers_with_clear_fixed_bit_are_ignored_and_not_counted ... ok
+test preread::reading_the_first_flight_drops_the_datagrams_of_another_link_or_source ... ok
+test preread::reading_the_first_flight_drops_the_packets_of_another_source_in_the_same_datagram ... ok
+test preread::reading_the_first_flight_ends_when_the_client_closes ... ok
+test preread::reading_the_first_flight_starts_with_taken_datagrams_and_keeps_the_layout ... ok
+test preread::retained::a_reading_stopped_at_the_limit_goes_on_once_it_is_raised ... ok
+test preread::the_default_reader_preserves_the_client_hello_error_source ... ok
+test preread::the_first_flight_drops_a_zero_rtt_packet_that_passes_the_limit_of_inputs ... ok
+test preread::the_first_flight_drops_a_zero_rtt_packet_that_passes_the_limit_of_bytes ... ok
+test preread::the_first_flight_holds_each_zero_rtt_packet_at_its_own_size ... ok
+test receiving::a_datagram_whose_packets_wait_for_keys_still_adds_credit ... ok
+test receiving::a_connection_error_drops_the_rest_of_its_datagram ... ok
+test receiving::a_packet_larger_than_the_limit_of_held_bytes_is_not_held ... ok
+test receiving::a_packet_without_its_keys_is_held_until_they_come ... ok
+test receiving::a_server_started_after_prereading_keeps_the_read_state ... ok
+test receiving::a_server_started_with_an_empty_read_state_receives_the_following_initial ... ok
+test receiving::a_short_datagram_skips_initial_but_holds_the_handshake_packet ... ok
+test receiving::application_packets::a_datagram_held_for_the_one_rtt_keys_counts_its_bytes ... ok
+test receiving::an_unread_first_flight_is_received_and_counted_before_routed_datagrams ... ok
+test preread::retained::empty_crypto_frames_count_as_the_ranges_they_leave ... ok
+test receiving::application_packets::a_one_rtt_datagram_waits_for_the_one_rtt_keys_and_the_rival_keeps_its_copy ... ok
+test receiving::application_packets::a_one_rtt_packet_of_the_current_generation_is_processed ... ok
+test receiving::application_packets::a_one_rtt_packet_waits_while_only_the_send_keys_are_installed ... ok
+test receiving::application_packets::each_receiver_of_a_one_rtt_datagram_processes_its_own_copy ... ok
+test receiving::application_packets::no_datagram_is_held_when_no_bytes_may_be ... ok
+test receiving::application_packets::packets_wait_for_their_keys_and_a_handshake_packet_discards_initial_keys ... ok
+test receiving::connection_ids::a_new_connection_id_frame_adds_a_connection_id_to_offer ... ok
+test receiving::connection_ids::a_new_connection_id_frame_past_the_limit_is_a_connection_error ... ok
+test receiving::connection_ids::a_new_connection_id_frame_to_a_zero_length_handshake_connection_id_is_a_connection_error ... ok
+test receiving::connection_ids::a_path_response_that_answers_no_challenge_is_ignored ... ok
+test receiving::held_at_acceptance::lowering_bytes_below_current_use_leaves_no_room_even_with_free_slots ... ok
+test receiving::held_at_acceptance::lowering_the_count_to_zero_preserves_only_the_preread_packet ... ok
+test preread::retained::a_client_that_never_completes_its_client_hello_stops_the_reading ... ok
+test receiving::connection_ids::retiring_a_connection_id_never_issued_is_a_connection_error ... ok
+test receiving::held_at_acceptance::raising_bytes_gives_the_next_packet_exactly_the_remaining_space ... ok
+test receiving::held_at_acceptance::raising_the_count_gives_the_next_packet_only_the_remaining_slot ... ok
+test receiving::held_at_acceptance::refusing_early_data_frees_the_only_slot_allowed_at_acceptance ... ok
+test receiving::held_inputs_may_fill_the_limit_of_bytes_exactly ... ok
+test receiving::held_at_acceptance::refusing_early_data_restores_room_after_acceptance_below_current_usage ... ok
+test receiving::initial_packets::a_packet_needs_a_frame_and_padding_is_one ... ok
+test receiving::initial_packets::a_server_answers_the_first_initial_packet_with_an_ack_in_an_initial_packet ... ok
+test receiving::initial_packets::a_server_sends_with_the_source_connection_id_of_the_first_initial_packet_that_opens ... ok
+test receiving::initial_packets::after_confirmation_only_long_headers_with_live_keys_need_the_peer_source_id ... ok
+test receiving::initial_packets::an_initial_packet_is_processed_once ... ok
+test receiving::initial_packets::crypto_data_written_is_gathered_and_sent_in_an_initial_packet ... ok
+test receiving::initial_packets::frames_before_one_not_permitted_are_handled_but_the_packet_is_not_recorded ... ok
+test receiving::initial_packets::the_connection_receives_crypto_data_as_its_side_does ... ok
+test receiving::initial_packets::past_the_limit_of_ack_ranges_the_oldest_goes_and_what_lies_below_it_is_a_duplicate ... ok
+test receiving::initial_packets::packets_of_another_source_than_the_first_of_their_datagram_are_dropped ... ok
+test receiving::link_roles::a_closing_link_path_reads_only_for_a_close ... ok
+test receiving::link_roles::a_later_link_path_is_a_candidate_over_an_entry_the_side_starts ... ok
+test receiving::initial_packets::the_first_ack_respects_the_accepted_range_limit_without_reopening_old_packets ... ok
+test receiving::link_roles::a_link_path_ends_at_the_end_time_of_its_role ... ok
+test receiving::link_roles::recovery_updates::the_time_threshold_declares_lost_what_it_waits_on ... ok
+test receiving::link_roles::the_keys_go_once_every_link_path_drains ... ok
+test receiving::link_roles::recovery_updates::the_idle_timeout_is_at_least_three_probe_timeouts_of_the_current_rtt ... ok
+test receiving::past_the_limit_of_held_bytes_the_new_one_is_dropped ... ok
+test receiving::the_receive_queue_yields_at_its_poll_limit_and_wakes_for_the_next_datagram ... ok
+test receiving::past_the_limit_of_held_inputs_the_new_one_is_dropped ... ok
+test receiving::the_receive_call_counts_the_whole_datagram_and_opens_each_initial ... ok
+
+test result: ok. 65 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/native_v1_keys.rs (target/debug/build/sakuya_connection/25d3d0f7fbcab0fb/out/native_v1_keys-25d3d0f7fbcab0fb)
+
+running 13 tests
+test receive::initial_and_handshake_packets_that_fail_authentication_count ... ok
+test receive::a_second_update_of_the_peer_before_its_first_was_acknowledged_closes_the_connection ... ok
+test receive::a_flipped_key_phase_promotes_the_next_generation_and_the_send_keys_follow ... ok
+test initial_destination::the_first_registration_goes_once_neither_initial_nor_zero_rtt_packets_are_read ... ok
+test receive::the_peer_updates_again_once_its_update_was_acknowledged ... ok
+test receive::the_previous_generation_goes_three_probe_timeouts_after_the_promotion ... ok
+test send::an_ack_of_a_rejected_0rtt_packet_closes_the_connection ... ok
+test send::an_ack_of_a_packet_of_the_sending_generation_confirms_it ... ok
+test send::an_ack_under_older_keys_of_a_packet_with_newer_ones_closes_the_connection ... ok
+test send::the_sending_call_initiates_a_key_update_once_the_threshold_of_packets_was_sealed ... ok
+test send::the_sending_call_initiates_no_key_update_below_the_threshold_of_packets ... ok
+test send::the_sending_call_initiates_a_key_update_at_three_quarters_of_the_confidentiality_limit ... ok
+test send::the_sending_call_closes_with_aead_limit_reached_when_only_the_closing_packet_is_left ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/native_v1_loss.rs (target/debug/build/sakuya_connection/8c2f5721fb59b3fa/out/native_v1_loss-8c2f5721fb59b3fa)
+
+running 8 tests
+test feedback::ending_the_last_link_closes_without_returning_crypto_to_a_released_sender ... ok
+test feedback::a_link_path_that_ends_hands_back_what_it_did_not_settle_as_lost ... ok
+test feedback::an_ack_grows_the_new_reno_window_and_returns_feedback_for_each_acked_packet ... ok
+test feedback::deliveries_go_back_before_losses_and_a_late_ack_tells_of_a_spurious_loss ... ok
+test feedback::the_controller_hears_of_the_size_in_use_at_the_first_datagram_and_not_again_while_it_stays ... ok
+test send_buffer::the_send_buffer_limit_stays_at_the_floor_while_twice_the_window_is_below_it ... ok
+test send_buffer::the_send_buffer_limit_is_twice_the_window_an_ack_left ... ok
+test send_buffer::a_window_a_loss_timer_shrinks_reaches_the_send_buffer_limit_with_the_next_ack ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/native_v1_migration.rs (target/debug/build/sakuya_connection/5a8910ba2f4d0701/out/native_v1_migration-5a8910ba2f4d0701)
+
+running 91 tests
+test admission::a_dropped_admission_builds_records_and_counts_nothing ... ok
+test admission::a_non_probing_packet_switches_at_once_with_a_new_layer_and_the_active_one_settles ... ok
+test admission::a_packet_from_a_new_link_builds_a_candidate_whose_entry_counts_the_datagram_once ... ok
+test admission::a_packet_on_the_validated_settling_link_path_switches_back_without_asking ... ok
+test answers::a_candidate_answers_each_challenge_in_its_probe ... ok
+test answers::a_ninth_challenge_waiting_drops_the_oldest_only ... ok
+test admission::an_admission_ends_what_it_names_but_the_active_link_path ... ok
+test admission::the_local_strategy_hears_only_of_a_switch_of_connection_ids ... ok
+test answers::challenges_that_arrive_in_a_row_are_each_answered ... ok
+test answers::challenges_with_the_same_data_are_each_answered_once ... ok
+test answers::an_answer_waits_until_the_window_covers_its_expanded_datagram ... ok
+test answers::the_answers_that_fit_share_one_packet_and_one_ping ... ok
+test availability::a_ceiling_below_the_minimum_waits_for_a_candidate ... ok
+test availability::an_ended_link_waits_for_a_candidate_that_closes_the_connection_when_it_gives_up ... ok
+test availability::a_new_link_path_that_cannot_carry_1200_bytes_waits_for_a_candidate ... ok
+test availability::an_ended_link_waits_for_a_candidate_that_keeps_the_connection_when_validated ... ok
+test candidate_records::a_candidate_that_becomes_active_drops_the_records_of_its_probes ... ok
+test closing_pause::a_close_during_the_pause_is_sent_although_the_closing_period_is_shorter ... ok
+test candidate_records::a_challenge_whose_record_was_dropped_still_validates_the_address ... ok
+test connection::a_client_drops_a_packet_from_an_unknown_server_address ... ok
+test ecn::a_link_that_cannot_mark_sends_not_ect ... ok
+test candidate_records::an_ack_of_a_packet_whose_record_was_dropped_is_no_error ... ok
+test ecn::a_moved_recovery_layer_keeps_its_ecn_state ... ok
+test ecn::a_moved_recovery_layer_keeps_the_datagram_size_probe_that_awaits_its_result ... ok
+test ecn::after_a_switch_the_new_active_link_path_holds_and_the_settling_one_marks_nothing ... ok
+test ecn::counts_short_of_the_marked_packets_an_ack_frame_acknowledges_fail_the_validation ... ok
+test ecn::an_increase_of_the_ce_count_is_a_congestion_event_of_the_marking_link_path ... ok
+test ecn::counts_that_cover_the_marked_packets_an_ack_frame_acknowledges_make_the_link_path_capable ... ok
+test ecn::every_marked_packet_an_ack_frame_acknowledges_reported_ce_fails_an_unvalidated_link_path ... ok
+test ecn::the_active_link_path_marks_and_a_candidates_probes_do_not ... ok
+test ecn::once_the_marked_packets_of_the_old_link_path_are_acknowledged_the_new_active_one_marks_again ... ok
+test ecn::the_marked_packets_of_a_link_path_that_ends_after_its_recovery_layer_moved_are_outstanding_no_more ... ok
+test ended_recovery::a_closing_connection_declares_nothing_lost ... ok
+test ended_recovery::a_draining_connection_declares_nothing_lost ... ok
+test ended_recovery::what_a_link_takes_after_its_recovery_layer_ended_is_sent_again ... ok
+test ended_recovery::what_a_link_takes_from_a_closing_connection_is_declared_lost ... ok
+test ended_recovery::what_a_link_takes_after_its_recovery_layer_ended_is_sent_by_the_active_link_path ... ok
+test ended_recovery::what_was_lost_before_the_layer_moved_is_sent_again_after_the_new_link_path_ends ... ok
+test minimum::a_new_link_path_that_cannot_carry_1200_bytes_reverts_to_the_fallback ... ok
+test ended_recovery::what_was_lost_before_the_layer_moved_twice_is_sent_again_after_the_last_ends ... ok
+test minimum::a_new_link_path_that_cannot_carry_1200_bytes_with_no_fallback_closes_with_no_viable_path ... ok
+test minimum::a_switch_to_an_address_not_validated_challenges_both_link_paths ... ok
+test candidate_records::a_candidate_challenged_without_end_keeps_the_newest_records_only ... ok
+test minimum::a_validation_given_up_with_a_late_timer_still_finds_its_fallback ... ok
+test minimum::a_validation_of_the_active_link_path_that_gives_up_reverts_to_the_settling_fallback ... ok
+test moved_recovery::a_datagram_held_by_a_link_that_ends_after_its_recovery_layer_moved_is_not_in_flight ... ok
+test moved_recovery::a_datagram_held_on_a_link_path_that_ends_as_its_recovery_layer_returns_is_not_in_flight ... ok
+test moved_recovery::a_datagram_is_not_settled_at_the_recovery_layer_that_replaced_its_own ... ok
+test moved_recovery::a_datagram_left_in_the_pause_after_refusals_when_its_link_ends_is_not_in_flight ... ok
+test moved_recovery::a_datagram_size_probe_acknowledged_after_its_recovery_layer_moved_is_settled ... ok
+test moved_recovery::a_datagram_size_probe_left_with_a_link_that_ends_after_its_recovery_layer_moved_was_not_sent ... ok
+test moved_recovery::a_datagram_taken_after_later_ones_is_acknowledged_by_its_own_number ... ok
+test moved_recovery::a_datagram_the_link_holds_while_its_recovery_layer_moves_leaves_the_bytes_in_flight ... ok
+test permits::a_loss_an_ack_shows_lets_one_datagram_go_past_the_window ... ok
+test permits::an_increase_of_the_ce_count_lets_one_datagram_go_past_the_window ... ok
+test probe::probe_and_switch_reports_unconfirmed_disabled_occupied_closing_and_not_open ... ok
+test probe::wait_until_window_recovers_via_external_probe_and_switch_and_transfers_data ... ok
+test probe_races::a_competing_migration_supersedes_the_pending_preferred_address_probe ... ok
+test probe_races::preferred_address_switches_only_after_the_peer_answers_its_challenge ... ok
+test probe_races::back_to_back_probe_and_switch_does_not_revert_to_earlier_link ... ok
+test probe_races::sequential_needs_duplicate_probe_and_switch_does_not_panic ... ok
+test retired_ids::a_connection_id_put_off_at_the_limit_is_sent_once_a_registration_ends ... ok
+test validation::a_candidate_answers_and_challenges_in_a_probe_the_anti_amplification_limit_holds ... ok
+test validation::a_challenge_counts_as_sent_when_the_link_accepted_it ... ok
+test validation::a_challenge_goes_again_after_the_probe_timeout_and_the_candidate_ends_when_it_gives_up ... ok
+test validation::a_challenge_goes_again_no_sooner_than_the_probe_timeout_whatever_the_policy_says ... ok
+test validation::a_challenge_the_limit_held_is_followed_by_one_of_1200_bytes_once_answered ... ok
+test validation::a_path_challenge_is_answered_with_its_data_on_the_link_path_it_arrived_on ... ok
+test validation::a_response_over_another_link_path_validates_the_candidate_and_lifts_the_limit ... ok
+test validation::a_server_gives_a_token_for_each_later_link_path_once_it_is_validated ... ok
+test validation::a_server_whose_issuer_gives_no_token_for_a_validated_link_path_sends_none ... ok
+test validation::a_switch_that_waits_for_validation_starts_with_the_rtt_of_the_challenge ... ok
+test validation::a_switch_that_waits_for_validation_waits_no_more_once_the_peer_comes_back ... ok
+test validation::a_switch_that_waits_past_the_active_link_paths_failure_waits_on_when_the_peer_comes_back ... ok
+test validation::a_validation_of_the_active_link_path_that_gives_up_with_no_fallback_closes_silently ... ok
+test validation::an_active_link_path_that_fails_while_a_switch_waits_closes_silently_once_the_candidate_fails_too ... ok
+test validation::an_active_link_path_that_fails_while_a_switch_waits_gives_way_to_the_candidate_validated ... ok
+test validation::multiple_candidates_apply_conclusions_in_one_batch_when_earlier_links_have_none ... ok
+test validation::probe_only_candidate_with_activate_on_validation_promotes_without_non_probing_packets ... ok
+test validation::the_active_link_path_follows_its_response_with_a_ping ... ok
+test validation::the_handshake_validates_only_the_address_that_carried_it ... ok
+test validation_node::candidate_creates_path_validation_node_and_destroys_it_after_expanded_response ... ok
+test validation_node::candidate_link_builds_path_validation_node_and_emits_challenge ... ok
+test moved_recovery::what_a_link_held_when_it_ended_makes_room_for_what_waits ... ok
+test validation_node::end_link_path_cascades_and_destroys_path_validation_node ... ok
+test validation_node::entering_closing_cleans_up_active_path_validation_node ... ok
+test validation_node::initial_active_link_starts_without_path_validation_node ... ok
+test validation_node::entering_draining_cleans_up_active_path_validation_node ... ok
+test validation_node::timeout_failure_destroys_path_validation_and_rechallenge_rebuilds_it ... ok
+test validation_node::unexpanded_response_keeps_path_validation_node_until_minimum_supported ... ok
+test short_acks::acknowledging_many_packets_leaves_the_server_able_to_send ... ok
+
+test result: ok. 91 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.55s
+
+     Running tests/native_v1_packets.rs (target/debug/build/sakuya_connection/7df4d7f5112f97ab/out/native_v1_packets-7df4d7f5112f97ab)
+
+running 35 tests
+test a_handshake_packet_that_fails_keeps_the_initial_keys ... ok
+test a_delivered_ack_frame_stops_what_it_reported_from_being_reported ... ok
+test an_ack_of_a_packet_not_sent_closes_the_connection ... ok
+test a_server_does_not_probe_with_nothing_in_flight ... ok
+test a_lost_ack_frame_owes_again_what_it_answered ... ok
+test an_ack_samples_the_rtt_and_settles_what_it_newly_acknowledges ... ok
+test an_initial_ack_after_the_initial_space_retired_settles_nothing ... ok
+test an_initial_packet_the_link_accepts_after_the_space_retired_leaves_the_bytes_in_flight ... ok
+test an_ack_that_acknowledges_nothing_new_keeps_the_backoff ... ok
+test handover::a_batch_holds_at_most_its_limit_of_datagrams ... ok
+test client_handover::a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packet ... ok
+test handover::a_datagram_given_up_owes_its_ack_again_and_keeps_its_record ... ok
+test handover::a_datagram_of_a_level_whose_keys_went_is_not_handed_over ... ok
+test handover::a_delayed_one_rtt_ack_reports_its_delay_and_the_ecn_counts ... ok
+test handover::a_datagram_the_link_gives_up_is_handed_back_as_lost_and_the_rest_is_sent ... ok
+test handover::a_link_ending_without_a_crypto_sender_returns_acks_and_id_retirements ... ok
+test handover::a_link_path_that_ends_while_the_link_holds_its_batch_hands_back_its_packets ... ok
+test handover::a_probe_acknowledged_after_it_was_accepted_leaves_nothing_in_flight ... ok
+test handover::a_probe_goes_past_a_full_congestion_window_on_a_permit ... ok
+test handover::a_probe_timeout_sends_a_ping_padded_to_1200_bytes_as_the_credit_allows ... ok
+test handover::a_send_the_link_holds_wakes_the_connection_when_it_is_released ... ok
+test handover::an_ack_frame_the_link_gives_up_is_planned_again_after_the_pause ... ok
+test handover::packet_sent_events_wait_for_accepted_prefix_and_use_acceptance_time ... ok
+test handover::owner::sharing_a_running_driver_keeps_the_pending_send_and_its_timer ... ok
+test handover::refused::a_datagram_accepted_between_refusals_leaves_no_pause ... ok
+test handover::refused::a_link_that_ends_in_a_refused_send_ends_the_connection_in_the_same_poll ... ok
+test handover::refused::a_link_that_ends_while_it_holds_a_send_ends_the_connection_in_the_same_poll ... ok
+test handover::refused::a_filling_is_tried_to_its_last_datagram_before_the_pause ... ok
+test handover::refused::a_refused_ack_due_by_its_timer_is_tried_once_per_pause ... ok
+test handover::given_up_cancelled_and_pruned_datagrams_emit_no_packet_sent_events ... ok
+test handover::refused::a_refused_initial_ack_is_tried_once_per_pause ... ok
+test handover::refused::a_refused_ack_due_by_the_second_packet_is_tried_once_per_pause ... ok
+test handover::refused::refused_data_is_tried_once_per_pause_as_time_passes ... ok
+test handover::the_ack_delay_of_a_handshake_packet_counts_the_wait_for_its_keys ... ok
+test handover::the_link_accepts_a_prefix_and_the_rest_is_handed_over_again_with_its_send_time ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/native_v1_planning.rs (target/debug/build/sakuya_connection/96d8ce8483fe2ea4/out/native_v1_planning-96d8ce8483fe2ea4)
+
+running 47 tests
+test ack::an_acknowledgment_due_now_is_gathered_asking_room_for_the_shortest_frame ... ok
+test ack::an_acknowledgment_that_is_not_due_now_does_not_make_the_planner_run ... ok
+test ack::an_acknowledgment_written_on_a_link_path_wakes_the_planner_of_the_other_link_path_that_waits ... ok
+test ack::an_acknowledgment_written_on_a_link_path_does_not_wake_the_planner_that_wrote_it_again ... ok
+test ack::driver_content_that_does_not_fit_an_empty_datagram_wakes_the_sending_call_once_it_does ... ok
+test ack::the_acknowledgment_is_gathered_anew_when_the_shortest_frame_grows ... ok
+test ack::the_acknowledgment_is_not_gathered_once_it_is_written ... ok
+test ack::unchanged_ack_intents_do_not_wake_the_sender_and_larger_ones_do ... ok
+test app_limited::packets_sealed_after_the_planner_ran_out_of_content_say_sending_was_limited ... ok
+test batch::a_pmtu_change_measured_for_the_next_datagram_keeps_the_batch_and_tells_the_planner ... ok
+test app_limited::a_window_used_up_is_not_sending_limited_by_the_application ... ok
+test batch::room_below_the_minimum_found_under_the_loan_ends_the_batch_with_no_viable_path ... ok
+test app_limited::using_up_the_window_ends_the_limit_by_the_application ... ok
+test carrying_wakes::a_link_path_that_ends_wakes_the_sending_calls_of_the_others ... ok
+test carrying_wakes::a_link_path_whose_role_changes_wakes_the_sending_calls_of_the_others ... ok
+test ceiling::a_local_close_notifies_the_core_once_and_the_planner_closes_then_ends ... ok
+test ceiling::a_link_ceiling_below_1200_reaches_the_strategy_as_a_path_that_does_not_carry_it ... ok
+test ceiling::a_link_ceiling_change_is_told_to_the_link_paths_over_that_link_only ... ok
+test ceiling::the_first_link_path_planner_starts_active_and_a_later_one_as_a_candidate ... ok
+test ceiling::the_planner_is_told_the_link_ceiling_when_the_link_reports_a_change ... ok
+test ceiling::the_only_link_path_that_stops_sending_closes_the_connection_with_no_viable_path ... ok
+test ceiling::the_planner_is_told_what_its_link_path_can_send_when_the_credit_grows ... ok
+test ceiling::the_planner_is_told_when_its_link_path_drains ... ok
+test planner_end::dropping_the_driver_ends_each_live_planner_once_and_delivers_unfulfilled_intents ... ok
+test planner_end::ending_a_single_link_path_ends_only_its_planner_once ... ok
+test planner_end::ending_the_connection_above_ends_each_live_planner_once_and_delivers_unfulfilled_intents ... ok
+test planner_end::ranked::ranked_strategy_clears_shared_waits_when_driver_is_dropped ... ok
+test probes::a_component_wakes_an_idle_sender_and_repeated_requests_seal_one_ping ... ok
+test planner_end::ranked::ranked_strategy_clears_shared_waits_when_connection_ends_above ... ok
+test planner_end::entering_draining_keeps_link_path_planners_unended_through_drain_expiry ... ok
+test probes::a_confirmed_link_path_sends_one_padded_ping_of_the_probe_size_and_waits_for_its_result ... ok
+test probes::a_request_without_credit_gets_no_permit_and_waits_for_the_write ... ok
+test probes::a_probe_datagram_whose_crypto_frame_leaves_no_room_for_a_ping_is_one_of_the_two ... ok
+test probes::a_link_below_the_minimum_declares_the_probe_lost_without_requesting_pto_datagrams ... ok
+test probes::each_of_two_probe_timeouts_gathers_a_ping_and_sends_it_in_exactly_two_datagrams ... ok
+test probes::ending_the_send_side_of_an_open_connection_hands_back_the_content_of_every_packet_in_flight ... ok
+test probes::ending_the_send_side_after_the_connection_stopped_being_open_hands_back_nothing ... ok
+test probes::the_content_of_every_packet_in_flight_stays_with_its_packet_while_the_send_side_lives ... ok
+test probes::giving_up_a_size_probe_three_times_retries_its_size ... ok
+test probes::losing_a_size_probe_removes_its_bytes_and_a_late_ack_raises_the_size_in_use ... ok
+test strategy_transitions::a_plan_blocked_again_waits_until_the_planner_is_told_something_new ... ok
+test probes::the_planner_is_told_the_backoff_of_the_probe_timeout_until_an_acknowledgment_resets_it ... ok
+test probes::what_falls_due_in_the_pause_after_a_refused_size_probe_goes_out_when_it_ends ... ok
+test strategy_transitions::a_plan_blocked_once_wakes_the_call_once ... ok
+test strategy_transitions::the_planner_is_told_what_a_packet_takes_when_the_keys_of_its_level_come ... ok
+test strategy_transitions::the_new_connection_id_is_gathered_and_sent_once_the_handshake_is_confirmed ... ok
+test strategy_transitions::the_strategy_core_is_told_of_each_send_key_and_the_confirmation_once ... ok
+
+test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/native_v1_recovery.rs (target/debug/build/sakuya_connection/647ae7ab8b73dcad/out/native_v1_recovery-647ae7ab8b73dcad)
+
+running 6 tests
+test the_probe_timeout_backs_off_and_grants_probe_permits ... ok
+test a_late_poll_expires_the_probe_timeout_once_and_counts_the_next_from_then ... ok
+test discarding_the_handshake_keys_retires_the_space_once_and_the_probe_timeout_restarts ... ok
+test with_one_active_link_path_each_probe_timeout_hands_back_only_the_oldest_packets_it_probes_with ... ok
+test the_client_probes_until_the_server_acknowledges_a_handshake_packet ... ok
+test the_probe_timeout_leaves_out_application_data_until_the_handshake_is_confirmed ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/native_v1_reset.rs (target/debug/build/sakuya_connection/ec6e2a5126f685ba/out/native_v1_reset-ec6e2a5126f685ba)
+
+running 5 tests
+test closure::a_stateless_reset_after_the_link_paths_drained_changes_nothing ... ok
+test closure::a_closing_connection_drains_on_a_stateless_reset_keeping_its_reason_and_end ... ok
+test closure::a_server_closing_once_confirmed_sends_its_close_in_a_one_rtt_packet_alone ... ok
+test closure::a_stateless_reset_wakes_the_receiving_call_which_drains_the_link_paths ... ok
+test closure::retire_prior_to_sends_the_retirement_with_a_connection_id_still_offered ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/parallel_root_smoke.rs (target/debug/build/sakuya_connection/63db534005825a38/out/parallel_root_smoke-63db534005825a38)
+
+running 1 test
+test parallel_root_compositions_wire_base_indices_and_two_slot_errors ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/priority.rs (target/debug/build/sakuya_connection/248ea35e09b31fc0/out/priority-248ea35e09b31fc0)
+
+running 2 tests
+test receive_runs_before_due_timers_and_ordinary_work ... ok
+test an_already_queued_timer_wake_checks_the_reset_deadline ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/structure.rs (target/debug/build/sakuya_connection/1f73f33ef1463fbd/out/structure-1f73f33ef1463fbd)
+
+running 29 tests
+test a_loan_can_see_the_layer_as_soon_as_the_add_request_returns ... ok
+test an_external_loan_applies_its_request_and_wakes_the_driving_future ... ok
+test contracts::connection_driver_drop_while_live_records_driver_dropped_and_poll_panic_keeps_first_close ... ok
+test contracts::connection_driver_future_returns_panicked_after_operation_panic ... ok
+test contracts::connection_driver_future_returns_close_reason_matching_handle_on_normal_end ... ok
+test contracts::connection_driver_panics_when_polled_after_completion - should panic ... ok
+test contracts::ended_loans_still_execute_authorize_before_entering_ended_branch ... ok
+test contracts::shared_connection_driver_future_returns_close_reason_matching_handle ... ok
+test contracts::shared_connection_driver_panics_when_polled_after_completion - should panic ... ok
+test loans::a_connection_record_written_as_the_tree_is_given_up_stays ... ok
+test contracts::shared_connection_driver_lifecycle_outcomes_match_close_reason ... ok
+test contracts::operate_named_checks_liveness_and_drops_dead_tree_after_panic ... ok
+test loans::a_layer_record_written_as_the_tree_is_given_up_stays ... ok
+test loans::lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authorize ... ok
+test loans::paths::atomic_path_capabilities_cover_all_precheck_errors_without_panicking ... ok
+test loans::paths::add_candidate_and_probe_reject_ended_send_side_and_duplicate_loan_is_idempotent ... ok
+test rebuilding_requires_an_established_layer_to_replace - should panic ... ok
+test loans::paths::probe_for_part_covers_errors_and_prepayment_with_not_validated ... ok
+test loans::paths::sequential_needs_duplicate_add_active_link_path_does_not_overwrite_or_panic ... ok
+test loans::paths::sequential_needs_duplicate_add_active_link_path_with_recovery_does_not_panic ... ok
+test teardown::a_panic_in_the_poll_is_kept_if_the_host_catches_it_then_drops_the_driver ... ok
+test teardown::dropping_after_an_operation_panic_reports_panicked_without_a_close_reason ... ok
+test teardown::dropping_during_an_unrelated_unwind_still_ends_the_driver_as_dropped ... ok
+test teardown::application_close_ends_the_layer_before_the_link_path_and_root ... ok
+test teardown::dropping_after_normal_end_leaves_the_record_and_does_not_wake_again ... ok
+test teardown::dropping_the_driving_future_ends_the_layer_and_keeps_the_drop_reason ... ok
+test teardown::ending_established_without_close_reason_notifies_layer_and_streams ... ok
+test teardown::completed_and_cancelled_shared_drivers_release_outer_waker_while_handles_live ... ok
+test teardown::rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running unittests src/lib.rs (target/debug/build/sakuya_connection_datagram/27420bde10e930ba/out/sakuya_connection_datagram-27420bde10e930ba)
+
+running 76 tests
+test driver::payload_wait::tests::peer_update_wakes_only_live_waits_and_releases_their_registrations ... ok
+test locked::tests::a_datagram_over_the_peers_limit_is_too_large ... ok
+test locked::tests::a_datagram_held_through_the_shared_connection_is_kept_until_its_credential_comes_back ... ok
+test locked::tests::a_datagram_too_large_for_every_active_link_path_waits_as_too_large ... ok
+test locked::tests::a_datagram_sent_through_the_strategy_is_written_and_acknowledged ... ok
+test locked::tests::a_full_receive_queue_drops_the_new_datagram ... ok
+test locked::tests::a_full_receive_queue_drops_the_oldest_datagram ... ok
+test locked::tests::a_full_send_queue_refuses_or_drops_the_oldest ... ok
+test locked::tests::a_held_datagram_whose_credential_came_back_is_not_known - should panic ... ok
+test locked::tests::a_panic_withdrawing_a_ticket_at_layer_end_wakes_the_remaining_waiters ... ok
+test locked::tests::nothing_is_sent_to_a_peer_that_did_not_announce_support ... ok
+test locked::tests::an_unfulfilled_datagram_is_published_again_at_once ... ok
+test locked::tests::pacing_can_release_a_single_datagram_smaller_than_the_path_maximum ... ok
+test locked::tests::the_drivers_panic_ends_the_waits_and_withdraws_nothing ... ok
+test locked::tests::the_guaranteed_size_is_what_any_link_path_in_use_carries ... ok
+test locked::tests::the_layers_end_loses_what_is_in_flight_and_leaves_the_held_tickets ... ok
+test locked::tests::the_layers_end_withdraws_what_waits_and_fails_sends ... ok
+test locked::tests::the_peers_size_of_this_handshake_holds_what_is_sent_after ... ok
+test locked::tests::the_receive_queue_gives_what_it_drops_and_what_is_read ... ok
+test locked::tests::the_receive_queue_is_bounded_by_bytes ... ok
+test locked::tests::the_send_queue_gives_what_it_takes_and_what_it_drops ... ok
+test locked::tests::wakes::a_datagram_dropped_for_a_new_one_wakes_its_ticket_outside_the_locks ... ok
+test locked::tests::wakes::a_datagram_received_wakes_its_receiver_outside_the_locks ... ok
+test locked::tests::wakes::an_intent_with_nothing_to_fall_back_to_wakes_its_ticket_outside_the_locks ... ok
+test locked::tests::wakes::a_panic_withdrawing_from_the_strategy_leaves_the_waiter_to_the_panic_notification ... ok
+test locked::tests::wakes::writing_and_settling_a_datagram_wake_its_ticket_outside_the_locks ... ok
+test locked::tests::what_was_received_is_read_before_the_layers_end ... ok
+test locked::tests::wakes::the_end_of_the_layer_wakes_everyone_outside_the_locks ... ok
+test owned::tests::a_datagram_is_written_by_its_key_once ... ok
+test owned::tests::a_datagram_too_large_for_every_active_link_path_waits_as_too_large ... ok
+test owned::tests::a_datagram_withdrawn_or_not_there_is_not_written ... ok
+test owned::tests::a_full_receive_queue_drops_as_it_is_configured ... ok
+test owned::tests::a_full_send_queue_that_drops_the_oldest_withdraws_it ... ok
+test owned::tests::a_held_datagram_whose_credential_came_back_is_not_known - should panic ... ok
+test owned::tests::a_send_is_refused_as_the_peer_and_the_queue_say ... ok
+test owned::tests::a_panic_during_layer_end_wakes_the_remaining_tickets ... ok
+test owned::tests::a_released_datagram_is_sent_and_then_forgotten ... ok
+test owned::tests::an_unfulfilled_datagram_whose_destination_has_nothing_left_is_withdrawn ... ok
+test owned::tests::a_waker_that_panics_finds_the_settlement_told_outside_the_queues ... ok
+test owned::tests::an_unfulfilled_datagram_is_published_again_at_once ... ok
+test owned::tests::destination::publishes_the_current_choice_and_keeps_the_fallback_for_the_same_datagram ... ok
+test owned::tests::the_drivers_panic_ends_the_waits_and_withdraws_nothing ... ok
+test owned::tests::the_layers_end_withdraws_what_waits_and_leaves_what_the_tickets_read ... ok
+test owned::tests::the_peers_size_of_this_handshake_holds_what_is_sent_after ... ok
+test owned::tests::the_queues_are_send ... ok
+test owned::tests::the_receive_queue_gives_what_it_drops_and_what_is_read ... ok
+test owned::tests::withdrawing_reports_whether_the_datagram_was_written ... ok
+test owned::tests::what_was_received_is_read_before_the_layers_end ... ok
+test owned::tests::what_comes_of_a_datagram_written_settles_its_ticket ... ok
+test owner::tests::a_driver_panic_preserves_the_first_end_and_leaves_the_publisher_alone ... ok
+test owner::tests::feedback_precedes_end_and_only_waiting_intents_are_withdrawn ... ok
+test owner::tests::losing_the_publisher_wakes_without_withdrawing ... ok
+test owner::tests::peer_updates_are_ordered_and_wait_for_the_publisher ... ok
+test owner::tests::tickets::only_drop_requests_withdrawal_and_the_latest_task_processes_it ... ok
+test owner::tests::tickets::rejected_layer_transfers_its_ticket_and_keeps_unrelated_records ... ok
+test owner::tests::tickets::a_foreign_ticket_cannot_read_or_cancel_a_reused_key ... ok
+test send::tests::a_datagram_intent_needs_its_whole_frame ... ok
+test send::tests::a_ticket_reads_a_datagram_too_large_for_now ... ok
+test send::tests::an_unfulfilled_datagram_falls_back_as_its_destination_says ... ok
+test send::tests::a_datagram_that_does_not_fit_or_may_not_start_is_not_written ... ok
+test send::tests::both_kinds_of_datagram_frames_write_their_encoded_length ... ok
+test send::tests::settled_waits_for_the_acknowledgment ... ok
+test send::tests::dropping_the_ticket_withdraws_and_releasing_it_does_not ... ok
+test send::tests::the_last_frame_leaves_the_length_out ... ok
+test send::tests::the_progress_settles_once_written ... ok
+test send::tests::withdrawing_reports_whether_the_datagram_was_written ... ok
+test tests::a_datagram_larger_than_announced_is_a_protocol_violation ... ok
+test tests::a_datagram_without_the_parameter_announced_is_a_protocol_violation ... ok
+test tests::a_lowered_max_datagram_frame_size_fails_the_check_of_accepted_0_rtt ... ok
+test tests::a_resumed_max_datagram_frame_size_is_not_lowered ... ok
+test tests::a_server_datagram_tells_whether_it_came_in_0_rtt ... ok
+test tests::a_peer_parameter_that_cannot_be_read_is_a_transport_parameter_error ... ok
+test tests::the_part_announces_the_recommended_size_by_default ... ok
+test tests::the_payload_limit_is_counted_with_the_length_field ... ok
+test tests::the_payload_limit_takes_a_narrower_length_field_filled_up ... ok
+test locked::tests::a_withdrawal_racing_the_supply_takes_place_or_reports_the_datagram_consumed ... ok
+
+test result: ok. 76 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/handshake_driver.rs (target/debug/build/sakuya_connection_datagram/508f511d255c2053/out/handshake_driver-508f511d255c2053)
+
+running 16 tests
+test loopback::constructs_server_before_receiving_a_first_flight ... ok
+test native_feedback::a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer ... ok
+test native_queues::the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild ... ok
+test native_queues::the_native_driver_writes_each_parts_local_parameters_once ... ok
+test native_queues::the_native_server_rejects_early_data_if_its_datagram_limit_fell ... ok
+test native_receive::ack::an_ack_declares_the_earlier_datagram_lost_and_settles_its_ticket ... ok
+test native_receive::ack::one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary ... ok
+test native_receive::the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logical_path ... ok
+test native_sending::an_active_link_path_supplies_the_queued_datagram_only_with_an_established_layer ... ok
+test native_sending::crypto_output_change_keeps_a_pending_datagram ... ok
+test native_sending::datagram_and_stream_writers_take_turns_borrowing_the_publisher ... ok
+test native_queues::the_formal_datagram_handshake_writes_its_local_limit ... ok
+test cases::a_shared_ticket_and_a_detached_writer_settle_their_datagrams ... ok
+test cases::a_datagram_intent_the_strategy_ends_is_published_again_at_once ... ok
+test unread::what_was_left_unread_is_read_as_the_tree_is_dropped_after_a_panic ... ok
+test unread::what_was_left_unread_is_read_as_the_tree_of_a_dropped_driver_is_dropped ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/handshake_v1_first.rs (target/debug/build/sakuya_connection_datagram/98ab189e6593d09f/out/handshake_v1_first-98ab189e6593d09f)
+
+running 24 tests
+test cases::a_datagram_over_the_servers_limit_is_too_large ... ok
+test cases::a_panic_in_the_clients_poll_ends_the_waits_on_its_datagrams ... ok
+test cases::a_link_ceiling_change_wakes_an_idle_datagram_writer ... ok
+test cases::a_client_and_a_server_exchange_datagrams ... ok
+test cases::a_panic_in_the_clients_poll_settles_a_datagram_in_flight_as_lost ... ok
+test cases::ending_the_layer_wakes_a_datagram_writer_with_send_options ... ok
+test cases::a_shared_ticket_settles_its_datagram_and_its_last_drop_withdraws ... ok
+test cases::nothing_is_sent_to_a_server_that_did_not_announce_support ... ok
+test cases::what_a_layer_received_is_read_after_it_ended_and_its_drops_still_count ... ok
+test cases::one_layer_handle_opens_streams_and_exchanges_datagrams ... ok
+test continued::datagram_tickets::rejected_ticket_keeps_its_result_after_the_replacement_is_shared ... ok
+test continued::datagram_tickets::accepted_ticket_survives_map_and_settles_through_a_shared_handle ... ok
+test continued::rejection::accepted_unused_selection_moves_only_the_start_and_opens_its_first_stream_later ... ok
+test continued::rejection::accepted_early_stream_is_continued_by_the_original_writer ... ok
+test continued::rejection::rejected_early_stream_ends_and_a_different_set_starts_at_stream_zero ... ok
+test continued::remains::a_direct_owner_drains_the_unread_queue_after_peer_close ... ok
+test continued::remains::shared_handles_first_access_the_same_records_after_driver_drop ... ok
+test dispatch_requires_the_datagram_error_slot ... ok
+test continued::remains::unused_shared_queues_leave_no_records ... ok
+test loopback::constructs_server_before_receiving_a_first_flight ... ok
+test continued::remains::shared_handles_first_access_the_same_records_after_peer_close ... ok
+test continued::resumed_client_adds_datagrams_after_the_early_stream_selection ... ok
+test unread::what_was_left_unread_is_read_as_the_tree_is_dropped_after_a_panic ... ok
+test unread::what_was_left_unread_is_read_as_the_tree_of_a_dropped_driver_is_dropped ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests/multi_extension.rs (target/debug/build/sakuya_connection_datagram/00e9a1d0430fb71a/out/multi_extension-00e9a1d0430fb71a)
+
+running 3 tests
+test writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans ... ok
+test exchanges_both_extensions_and_dispatches_retained_loss_without_crosstalk ... ok
+test dispatches_server_retained_loss_without_crosstalk ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running unittests src/lib.rs (target/debug/build/sakuya_connection_reset_stream_at/f7ccde632a233baa/out/sakuya_connection_reset_stream_at-f7ccde632a233baa)
+
+running 5 tests
+test tests::a_peer_parameter_with_a_value_is_a_transport_parameter_error ... ok
+test tests::a_remembered_reset_stream_at_left_out_fails_the_check_of_accepted_0_rtt ... ok
+test tests::a_composition_with_the_extension_resets_reliably ... ok
+test tests::a_resumed_reset_stream_at_is_not_left_out ... ok
+test tests::a_reset_stream_at_without_the_parameter_announced_is_a_frame_encoding_error ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/handshake.rs (target/debug/build/sakuya_connection_reset_stream_at/1caef612713aaff7/out/handshake-1caef612713aaff7)
+
+running 17 tests
+test a_wait_for_the_reliable_part_is_kept_beside_the_writer ... ok
+test a_reset_at_a_reliable_size_needs_the_peers_parameter ... ok
+test constructs_server_before_receiving_a_first_flight ... ok
+test a_reset_at_a_reliable_size_delivers_the_prefix_and_then_the_reset ... ok
+test native_set::v1_first::absent_peer_parameters_do_not_allow_reliable_reset ... ok
+test native_set::v1_first::an_announced_parameter_allows_reliable_reset_at_construction ... ok
+test native_set::v1_first::known_parameters_refresh_reset_support_and_the_bidirectional_limit ... ok
+test native_set::v1_first::remembered_parameters_tell_the_reset_support ... ok
+test native_set::v1_first::reset_stream_at_is_received_only_after_the_local_parameter_is_sent ... ok
+test a_layer_tells_whether_its_peer_takes_reset_stream_at ... ok
+test native_set::v1_first::the_layer_uses_remembered_reset_support ... ok
+test native_set::v1_first::zero_rtt_requires_both_parts_to_keep_their_remembered_parameters ... ok
+test native_set::v1_first::the_formal_handshake_writes_the_reset_stream_at_parameter ... ok
+test the_driver_builds_reliable_reset_from_its_part_arguments ... ok
+test locked_writers_agree_on_layer_ended_after_normal_close ... ok
+test lent_writers_agree_on_layer_ended_after_normal_close ... ok
+test resumption::an_early_layer_tells_what_was_remembered_and_then_what_is_announced ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests/locked_set.rs (target/debug/build/sakuya_connection_reset_stream_at/843d08e85331047c/out/locked_set-843d08e85331047c)
+
+running 10 tests
+test a_reset_that_changes_the_code_of_a_reset_stream_at_is_a_stream_state_error ... ok
+test a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged ... ok
+test reliable_acknowledged::a_closed_stream_gives_its_final_size ... ok
+test reliable_acknowledged::a_reliable_reset_waits_for_its_frame_and_the_data_below_it ... ok
+test reliable_acknowledged::dropping_the_wait_withdraws_it ... ok
+test reliable_acknowledged::a_plain_reset_gives_zero ... ok
+test stream_set_reset_with_reports_layer_ended_before_not_supported ... ok
+test reliable_acknowledged::a_lowered_reliable_size_is_waited_for_instead ... ok
+test the_set_tells_what_the_peer_allows_the_resets ... ok
+test reliable_acknowledged::the_end_of_the_layer_ends_the_wait ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sakuya_connection
+
+running 3 tests
+test crates/sakuya_connection/src/send_strategy/datagram_room.rs - send_strategy::datagram_room::WatchDatagramRoom (line 59) ... ignored
+test crates/sakuya_connection/src/write.rs - write::OpenPacket<W,C,Last>::write_last (line 447) ... ok
+test crates/sakuya_connection/src/protocol.rs - protocol (line 15) ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 37 tests
+test crates/sakuya_connection/src/connection_driver/kept.rs - connection_driver::kept::BasePartRetained (line 439) - compile fail ... ok
+test crates/sakuya_connection/src/connection_driver/kept.rs - connection_driver::kept::FindPartRetained (line 363) - compile fail ... ok
+test crates/sakuya_connection/src/connection_driver/kept.rs - connection_driver::kept::FindPartRetained (line 388) - compile fail ... ok
+test crates/sakuya_connection/src/frame_source/driver.rs - frame_source::driver::PacketForFrameSource (line 76) - compile fail ... ok
+test crates/sakuya_connection/src/protocol.rs - protocol (line 33) - compile fail ... ok
+test crates/sakuya_connection/src/protocol.rs - protocol (line 43) - compile fail ... ok
+test crates/sakuya_connection/src/kind.rs - kind::ConnectionRequest (line 320) - compile fail ... ok
+test crates/sakuya_connection/src/lib.rs - SakuyaAuth (line 76) - compile fail ... ok
+test crates/sakuya_connection/src/protocol.rs - protocol (line 61) - compile fail ... ok
+test crates/sakuya_connection/src/send_strategy.rs - send_strategy::KnownSendIntent (line 978) - compile fail ... ok
+test crates/sakuya_connection/src/send_strategy.rs - send_strategy::KnownSendIntent (line 991) - compile fail ... ok
+test crates/sakuya_connection/src/protocol.rs - protocol (line 73) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/atomic_caps.rs - v1::application_handles::atomic_caps::SendIntentPublisherGuard<'_,PublisherOf<T,P>,T,P>::scoped (line 183) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/atomic_caps.rs - v1::application_handles::atomic_caps::WatchDatagramRoomGuard<'_,T,P>::watch_datagram_room (line 431) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/atomic_caps/paths.rs - v1::application_handles::atomic_caps::paths::AbandonPath<'_,T,P,I>::abandon (line 111) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/atomic_caps/paths.rs - v1::application_handles::atomic_caps::paths::AbandonPath<'_,T,P,I>::abandon (line 128) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/atomic_caps/paths.rs - v1::application_handles::atomic_caps::paths::PingPath<'_,T,P>::ping (line 235) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/atomic_caps/paths.rs - v1::application_handles::atomic_caps::paths::AddLinkPath<'_,T,P,I>::add (line 448) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/atomic_caps/paths.rs - v1::application_handles::atomic_caps::paths::WakeNormal<'_,T,P>::wake (line 673) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/atomic_caps/paths.rs - v1::application_handles::atomic_caps::paths::AddLinkPath<'_,T,P,I>::add (line 465) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/entry.rs - v1::application_handles::entry::ConnectionEnded (line 71) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/atomic_caps/probe.rs - v1::application_handles::atomic_caps::probe::ProbeLinkPath<'_,T,P,I>::probe_and_switch (line 236) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/atomic_caps/probe.rs - v1::application_handles::atomic_caps::probe::ProbeLinkPath<'_,T,P,I>::probe_for_part (line 330) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/entry.rs - v1::application_handles::entry::ConnectionHandle<S>::lend_connection (line 371) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/entry.rs - v1::application_handles::entry::ConnectionHandle<S>::lend_connection_with (line 417) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/entry.rs - v1::application_handles::entry::LayerEnded (line 104) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/entry.rs - v1::application_handles::entry::SharedEstablishedLayer<S>::lend_layer (line 475) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/entry.rs - v1::application_handles::entry::ConnectionHandle<S>::lend_connection_with (line 442) - compile fail ... ok
+test crates/sakuya_connection/src/v1/application_handles/established_layer.rs - v1::application_handles::established_layer::EstablishedLayerHandle<S>::selected (line 136) - compile fail ... ok
+test crates/sakuya_connection/src/v1/streams/locked/application.rs - v1::streams::locked::application::LockedStreamReceiveShare<Lc,K,Rs,P,H,role::Server,E,C> (line 972) - compile fail ... ok
+test crates/sakuya_connection/src/v1/streams/owned/ends/receive.rs - v1::streams::owned::ends::receive::LentStreamReceive (line 106) - compile fail ... ok
+test crates/sakuya_connection/src/v1/streams/owned/ends/receive.rs - v1::streams::owned::ends::receive::LentStreamReceive (line 96) - compile fail ... ok
+test crates/sakuya_connection/src/v1/streams/owned/ends/send.rs - v1::streams::owned::ends::send::LentStreamSend (line 145) - compile fail ... ok
+test crates/sakuya_connection/src/v1/streams/owned/ends/send.rs - v1::streams::owned::ends::send::LentStreamSend (line 135) - compile fail ... ok
+test crates/sakuya_connection/src/v1/streams/owned/ends/receive.rs - v1::streams::owned::ends::receive::LentStreamReceive<A,Ij,role::Server,H> (line 197) - compile fail ... ok
+test crates/sakuya_connection/src/write.rs - write::OpenPacket<W,C,Last>::write_last (line 470) - compile fail ... ok
+test crates/sakuya_connection/src/write.rs - write::OpenPacket<W,C,P>::make_last (line 326) - compile fail ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.01s
+
+all doctests ran in 1.30s; merged doctests compilation took 0.28s
+   Doc-tests sakuya_connection_datagram
+
+running 2 tests
+test crates/sakuya_connection_datagram/src/driver/receiving.rs - driver::receiving::ReceiveDatagram (line 45) - compile fail ... ok
+test crates/sakuya_connection_datagram/src/lib.rs - DatagramAuth (line 174) - compile fail ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+   Doc-tests sakuya_connection_reset_stream_at
+
+running 2 tests
+test crates/sakuya_connection_reset_stream_at/src/driver_part/receiving.rs - driver_part::receiving::ReceiveResetStreamAt (line 53) - compile fail ... ok
+test crates/sakuya_connection_reset_stream_at/src/driver_part/receiving.rs - driver_part::receiving::ReceiveResetStreamAt (line 63) - compile fail ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
