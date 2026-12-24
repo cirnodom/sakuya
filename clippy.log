@@ -1,0 +1,81 @@
+    Checking sakuya_wire v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire)
+    Checking sakuya_var_int v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_var_int)
+    Checking sakuya_link v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_link)
+    Checking sakuya_wire_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire_v1)
+    Checking sakuya_udp_windows v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_udp_windows)
+    Checking sakuya_udp_tokio v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_udp_tokio)
+    Checking sakuya_stream_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_stream_v1)
+    Checking sakuya_wire_reset_stream_at v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire_reset_stream_at)
+    Checking sakuya_packet_protection_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_packet_protection_v1)
+    Checking sakuya_recovery_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_recovery_v1)
+    Checking sakuya_datagram_routing_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_datagram_routing_v1)
+    Checking sakuya_wire_version_negotiation v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire_version_negotiation)
+    Checking sakuya_wire_datagram v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire_datagram)
+    Checking sakuya_wire_multipath v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire_multipath)
+    Checking sakuya_wire_v2 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire_v2)
+    Checking sakuya_stream_reset_stream_at v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_stream_reset_stream_at)
+    Checking sakuya_stream_receive_buffer_fragmented v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_stream_receive_buffer_fragmented)
+    Checking sakuya_receive_buffer_paged v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_receive_buffer_paged)
+    Checking sakuya_packet_protection_v2 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_packet_protection_v2)
+    Checking sakuya_wire_address_discovery v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire_address_discovery)
+    Checking sakuya_stream_sets v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_stream_sets)
+    Checking sakuya_packet_protection_multipath v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_packet_protection_multipath)
+    Checking sakuya_connection v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection)
+    Checking sakuya_udp_macos v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_udp_macos)
+    Checking sakuya_connection_handshake v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_handshake)
+    Checking sakuya_v1_test_compositions v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_v1_test_compositions)
+    Checking sakuya_qlog_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_qlog_v1)
+    Checking sakuya_v1_test_client v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_v1_test_compositions/client)
+    Checking sakuya_v1_test_server v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_v1_test_compositions/server)
+    Checking sakuya_connection_version_negotiation v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_version_negotiation)
+    Checking sakuya_connection_multipath v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_multipath)
+    Checking sakuya_endpoint_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_endpoint_v1)
+    Checking sakuya_connection_datagram v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_datagram)
+    Checking sakuya_connection_reset_stream_at v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_reset_stream_at)
+    Checking sakuya_connection_defaults v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_defaults)
+    Checking sakuya_sync_std v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_sync_std)
+    Checking sakuya_connection_migration v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_migration)
+    Checking sakuya_connection_v2 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_v2)
+    Checking sakuya_qlog_reset_stream_at v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_qlog_reset_stream_at)
+    Checking sakuya_qlog_datagram v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_qlog_datagram)
+    Checking sakuya_connection_address_discovery v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_address_discovery)
+    Checking sakuya_connection_keep_alive v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_keep_alive)
+    Checking sakuya_connection_id_strategy_checks v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_id_strategy_checks)
+    Checking sakuya_test_support v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_test_support)
+    Checking sakuya_interop v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_interop)
+error: using `clone` on type `Sum2<Sum4<AckIntent, ProbePingIntent, RetireConnectionIdIntent, HandshakeDoneIntent, Sum7<CryptoIntent, StreamIntent<Urgency>, NewConnectionIdIntent, PathResponseIntent, PmtuProbeIntent, PathChallengeIntent, NewTokenIntent>>, Sum1<TestDatagramIntent>>` which implements the `Copy` trait
+   --> crates/sakuya_connection/src/send_strategy/ranked/tests.rs:779:27
+    |
+779 |     let content = driver([response.clone(), challenge.clone(), ping(ApplicationData)]);
+    |                           ^^^^^^^^^^^^^^^^ help: try removing the `clone` call: `response`
+    |
+    = help: for further information visit https://clippy.rust-lang.org/main/index.html#clone_on_copy
+    = note: `-D clippy::clone-on-copy` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::clone_on_copy)]`
+
+error: using `clone` on type `Sum2<Sum4<AckIntent, ProbePingIntent, RetireConnectionIdIntent, HandshakeDoneIntent, Sum7<CryptoIntent, StreamIntent<Urgency>, NewConnectionIdIntent, PathResponseIntent, PmtuProbeIntent, PathChallengeIntent, NewTokenIntent>>, Sum1<TestDatagramIntent>>` which implements the `Copy` trait
+   --> crates/sakuya_connection/src/send_strategy/ranked/tests.rs:779:45
+    |
+779 |     let content = driver([response.clone(), challenge.clone(), ping(ApplicationData)]);
+    |                                             ^^^^^^^^^^^^^^^^^ help: try removing the `clone` call: `challenge`
+    |
+    = help: for further information visit https://clippy.rust-lang.org/main/index.html#clone_on_copy
+
+error: using `clone` on type `Sum2<Sum4<AckIntent, ProbePingIntent, RetireConnectionIdIntent, HandshakeDoneIntent, Sum7<CryptoIntent, StreamIntent<Urgency>, NewConnectionIdIntent, PathResponseIntent, PmtuProbeIntent, PathChallengeIntent, NewTokenIntent>>, Sum1<TestDatagramIntent>>` which implements the `Copy` trait
+   --> crates/sakuya_connection/src/send_strategy/ranked/tests.rs:794:27
+    |
+794 |     let content = driver([challenge.clone(), ping(ApplicationData)]);
+    |                           ^^^^^^^^^^^^^^^^^ help: try removing the `clone` call: `challenge`
+    |
+    = help: for further information visit https://clippy.rust-lang.org/main/index.html#clone_on_copy
+
+error: using `clone` on type `Sum2<Sum4<AckIntent, ProbePingIntent, RetireConnectionIdIntent, HandshakeDoneIntent, Sum7<CryptoIntent, StreamIntent<Urgency>, NewConnectionIdIntent, PathResponseIntent, PmtuProbeIntent, PathChallengeIntent, NewTokenIntent>>, Sum1<TestDatagramIntent>>` which implements the `Copy` trait
+    --> crates/sakuya_connection/src/v1/send_planning.rs:1049:38
+     |
+1049 |                 content.intents.push(frame.clone());
+     |                                      ^^^^^^^^^^^^^ help: try removing the `clone` call: `frame`
+     |
+     = help: for further information visit https://clippy.rust-lang.org/main/index.html#clone_on_copy
+
+error: could not compile `sakuya_connection` (lib test) due to 4 previous errors
+warning: build failed, waiting for other jobs to finish...

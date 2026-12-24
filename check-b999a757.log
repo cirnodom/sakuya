@@ -1,0 +1,22 @@
+    Checking nitori_io v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+    Checking rustls-webpki v0.103.16
+    Checking time v0.3.55
+    Checking nitori_codec v0.0.0 (https://github.com/opengensokyonet/nitori?rev=eb99597c6170c825531f54c0dcca5c64ef17e676#eb99597c)
+    Checking sakuya_wire v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire)
+    Checking kasen_handshake v0.0.0 (https://github.com/opengensokyonet/kasen?rev=3e848a61d1e33f74e71ac0a002d2bbcc2ac7782e#3e848a61)
+    Checking sakuya_var_int v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_var_int)
+    Checking sakuya_wire_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_wire_v1)
+    Checking sakuya_stream_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_stream_v1)
+    Checking sakuya_recovery_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_recovery_v1)
+    Checking sakuya_datagram_routing_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_datagram_routing_v1)
+    Checking sakuya_stream_sets v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_stream_sets)
+    Checking sakuya_stream_receive_buffer_fragmented v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_stream_receive_buffer_fragmented)
+    Checking sakuya_receive_buffer_paged v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_receive_buffer_paged)
+    Checking sakuya_packet_protection_v1 v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_packet_protection_v1)
+    Checking sakuya_connection v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection)
+    Checking sakuya_v1_test_compositions v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_v1_test_compositions)
+    Checking sakuya_connection_handshake v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_connection_handshake)
+    Checking sakuya_v1_test_client v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_v1_test_compositions/client)
+    Checking sakuya_v1_test_server v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_v1_test_compositions/server)
+    Checking sakuya_test_support v0.0.0 (/home/antigravity/cirnodom/sakuya/crates/sakuya_test_support)
+    Finished `dev` profile [unoptimized] target(s) in 8m 44s

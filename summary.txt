@@ -1,0 +1,15 @@
+toolchain rc=0 secs=24
+check rc=0 secs=1854
+check passed= failed=
+check-b999a757 rc=0 secs=524
+check-b999a757 passed= failed=
+test rc=0 secs=2778
+test passed=1825 failed=0
+clippy rc=101 secs=1518
+clippy passed= failed=
+error: using `clone` on type `Sum2<Sum4<AckIntent, ProbePingIntent, RetireConnectionIdIntent, HandshakeDoneIntent, Sum7<CryptoIntent, StreamIntent<Urgency>, NewConnectionIdIntent, PathResponseIntent, PmtuProbeIntent, PathChallengeIntent, NewTokenIntent>>, Sum1<TestDatagramIntent>>` which implements the `Copy` trait
+error: using `clone` on type `Sum2<Sum4<AckIntent, ProbePingIntent, RetireConnectionIdIntent, HandshakeDoneIntent, Sum7<CryptoIntent, StreamIntent<Urgency>, NewConnectionIdIntent, PathResponseIntent, PmtuProbeIntent, PathChallengeIntent, NewTokenIntent>>, Sum1<TestDatagramIntent>>` which implements the `Copy` trait
+error: using `clone` on type `Sum2<Sum4<AckIntent, ProbePingIntent, RetireConnectionIdIntent, HandshakeDoneIntent, Sum7<CryptoIntent, StreamIntent<Urgency>, NewConnectionIdIntent, PathResponseIntent, PmtuProbeIntent, PathChallengeIntent, NewTokenIntent>>, Sum1<TestDatagramIntent>>` which implements the `Copy` trait
+error: using `clone` on type `Sum2<Sum4<AckIntent, ProbePingIntent, RetireConnectionIdIntent, HandshakeDoneIntent, Sum7<CryptoIntent, StreamIntent<Urgency>, NewConnectionIdIntent, PathResponseIntent, PmtuProbeIntent, PathChallengeIntent, NewTokenIntent>>, Sum1<TestDatagramIntent>>` which implements the `Copy` trait
+error: could not compile `sakuya_connection` (lib test) due to 4 previous errors
+DONE
